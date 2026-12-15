@@ -1,0 +1,42 @@
+name: Build SNES ROM (.sfc)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y make unzip wget p7zip-full
+
+      - name: Download and extract PVSnesLib Linux release
+        run: |
+          mkdir -p /tmp/pvsneslib
+          wget -q "https://github.com/alekmaul/pvsneslib/releases/download/4.8.0/pvsneslib_480_64b_linux_release.zip" -O /tmp/pvsneslib.zip
+          unzip -q /tmp/pvsneslib.zip -d /tmp/pvsneslib
+          ls -la /tmp/pvsneslib
+
+      - name: Build Paciencia SNES ROM
+        run: |
+          PVSNESLIB_DIR="/tmp/pvsneslib"
+          if [ -d "/tmp/pvsneslib/pvsneslib" ]; then
+            PVSNESLIB_DIR="/tmp/pvsneslib/pvsneslib"
+          fi
+          export PVSNESLIB_HOME="$PVSNESLIB_DIR"
+          make
+
+      - name: Upload compiled .sfc ROM artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: paciencia-snes-rom
+          path: "*.sfc"
+          if-no-files-found: error
