@@ -7,7 +7,6 @@ static u8 prev_right = 0;
 static u16 dbl_click_timer = 0;
 static u8 click_stage = 0;
 
-// Hardware register pointers for manual serial controller port reading
 #define REG_JOYWR   (*(volatile u8*)0x4016)
 #define REG_JOYA    (*(volatile u8*)0x4016)
 #define REG_JOYB    (*(volatile u8*)0x4017)
@@ -18,16 +17,12 @@ static u32 readRawSerial32(u8 port) {
     u8 i;
     volatile u8 dummy;
 
-    // Wait for auto-joypad read to finish if enabled
     while (REG_HVBJOY & 0x01) {}
 
-    // Latch controller shift register
     REG_JOYWR = 0x01;
-    // Small delay for latch stability
     dummy = REG_JOYWR;
     REG_JOYWR = 0x00;
 
-    // Clock out 32 bits MSB first
     for (i = 0; i < 32; i++) {
         data <<= 1;
         if (port == 0) {
@@ -58,7 +53,6 @@ void mouseInit(void) {
 }
 
 void mouseCycleSensitivity(void) {
-    // Clocking $4016 while latch ($4016 bit 0) is HIGH cycles SNES Mouse sensitivity (0 -> 1 -> 2 -> 0)
     volatile u8 dummy;
     REG_JOYWR = 0x01;
     if (g_mouse.port == 0) {
@@ -76,7 +70,6 @@ void mouseUpdate(void) {
     u8 cur_right = 0;
     s16 dx = 0, dy = 0;
 
-    // Probe Port 1 first, then Port 2 (allows Mouse in Port 1 OR Port 2!)
     raw0 = readRawSerial32(0);
     if (((raw0 >> 16) & 0x000F) == 0x0001) {
         g_mouse.connected = 1;
@@ -107,7 +100,6 @@ void mouseUpdate(void) {
         s16 x_mag = (s16)(raw & 0x7F);
         dx = x_neg ? -x_mag : x_mag;
     } else {
-        // Fallback: Standard SNES Controller on Port 1 (D-Pad moves cursor, A/B = Left Click, Y/X = Right Click)
         u16 pad = (u16)(raw0 >> 16);
         u8 speed = (pad & KEY_R) ? 4 : 2;
         if (pad & KEY_LEFT)  dx = -speed;
@@ -118,7 +110,6 @@ void mouseUpdate(void) {
         cur_right = (pad & (KEY_X | KEY_Y | KEY_SELECT)) ? 1 : 0;
     }
 
-    // Integrate cursor coordinates & clamp to SNES 256x224 safe area
     g_mouse.x += dx;
     g_mouse.y += dy;
     if (g_mouse.x < 2)   g_mouse.x = 2;
@@ -126,7 +117,6 @@ void mouseUpdate(void) {
     if (g_mouse.y < 2)   g_mouse.y = 2;
     if (g_mouse.y > 218) g_mouse.y = 218;
 
-    // Edge detection
     g_mouse.left_held     = cur_left;
     g_mouse.left_pressed  = (cur_left && !prev_left) ? 1 : 0;
     g_mouse.left_released = (!cur_left && prev_left) ? 1 : 0;
@@ -134,7 +124,6 @@ void mouseUpdate(void) {
     g_mouse.right_held    = cur_right;
     g_mouse.right_pressed = (cur_right && !prev_right) ? 1 : 0;
 
-    // Double-click detector (18 frames ~= 300ms at 60Hz)
     g_mouse.double_clicked = 0;
     if (click_stage == 1) {
         dbl_click_timer++;
