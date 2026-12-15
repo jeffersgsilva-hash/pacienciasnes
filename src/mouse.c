@@ -72,7 +72,6 @@ void mouseCycleSensitivity(void) {
 
 void mouseUpdate(void) {
     u32 raw0, raw1, raw;
-    u8 sig;
     u8 cur_left = 0;
     u8 cur_right = 0;
     s16 dx = 0, dy = 0;
@@ -96,17 +95,6 @@ void mouseUpdate(void) {
     }
 
     if (g_mouse.connected) {
-        // SNES Mouse 32-bit layout (MSB first):
-        // Bits 31..24: 00000000
-        // Bit 23: Right button (1 = pressed)
-        // Bit 22: Left button (1 = pressed)
-        // Bits 21..20: Speed (00=slow, 01=med, 10=fast)
-        // Bits 19..16: Signature 0001
-        // Bit 15: Y direction (1 = up/negative, 0 = down/positive)
-        // Bits 14..8: Y displacement magnitude (0..127)
-        // Bit 7: X direction (1 = left/negative, 0 = right/positive)
-        // Bits 6..0: X displacement magnitude (0..127)
-
         cur_right = (raw & (1UL << 23)) ? 1 : 0;
         cur_left  = (raw & (1UL << 22)) ? 1 : 0;
         g_mouse.sensitivity = (u8)((raw >> 20) & 0x03);
@@ -146,7 +134,7 @@ void mouseUpdate(void) {
     g_mouse.right_held    = cur_right;
     g_mouse.right_pressed = (cur_right && !prev_right) ? 1 : 0;
 
-    // Double-click detector (18 frames ~= 300ms at 60Hz, matching Unity's doubleClickTime = 0.3f)
+    // Double-click detector (18 frames ~= 300ms at 60Hz)
     g_mouse.double_clicked = 0;
     if (click_stage == 1) {
         dbl_click_timer++;
