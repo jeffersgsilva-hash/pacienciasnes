@@ -6,7 +6,7 @@ ROMNAME := paciencia-snes
 
 include ${PVSNESLIB_HOME}/devkitsnes/snes_rules
 
-SNESBRR := $(PVSNESLIB_HOME)/devkitsnes/bin/snesbrr
+SNESBRR := $(PVSNESLIB_HOME)/devkitsnes/tools/snesbrr
 
 .PHONY: bitmaps all
 
