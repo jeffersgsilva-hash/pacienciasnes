@@ -30,9 +30,10 @@ typedef struct {
 #define MODE_DRAW_3 3
 
 // Game state
-#define STATE_TITLE 0
-#define STATE_PLAY  1
-#define STATE_WIN   2
+#define STATE_TITLE  0
+#define STATE_PLAY   1
+#define STATE_WIN    2
+#define STATE_SPLASH 3
 
 typedef struct {
     u8 state;
