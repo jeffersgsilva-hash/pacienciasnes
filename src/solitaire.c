@@ -3,33 +3,18 @@
 
 SolitaireGame g_game;
 
-// Multi-step LFSR + bit-mixing PRNG seeded by frame counter + mouse jitter
+// Hardware-assisted LFSR PRNG seeded by frame counter + mouse jitter
 static u16 rng_state = 0xACE1u;
 
-static u16 rngStep16(u16 x) {
-    u16 bit = ((x >> 0) ^ (x >> 2) ^ (x >> 3) ^ (x >> 5)) & 1u;
-    return (u16)((x >> 1) | (bit << 15));
-}
-
 static u16 rngNext(void) {
-    u8 step;
-    for (step = 0; step < 8; step++) {
-        rng_state = rngStep16(rng_state);
-    }
-    return (u16)(rng_state ^ (rng_state >> 8) ^ (rng_state << 5));
+    u16 bit = ((rng_state >> 0) ^ (rng_state >> 2) ^ (rng_state >> 3) ^ (rng_state >> 5)) & 1u;
+    rng_state = (rng_state >> 1) | (bit << 15);
+    return rng_state;
 }
 
 void rngSeed(u16 seed) {
-    u8 i;
-    if (seed != 0) {
-        rng_state ^= (u16)(seed * 257u + 0x5555u);
-    }
-    if (rng_state == 0) {
-        rng_state = 0xACE1u;
-    }
-    for (i = 0; i < 16; i++) {
-        rng_state = rngStep16(rng_state);
-    }
+    if (seed != 0) rng_state ^= seed;
+    if (rng_state == 0) rng_state = 0xACE1u;
 }
 
 static u8 isRedSuit(u8 suit) {
@@ -46,7 +31,9 @@ void gameClearSelection(void) {
 
 void gameInit(u8 drawCount) {
     Card deck[52];
+    Card easyDeck[52];
     u8 i, j, idx = 0;
+    u8 lowIdx = 0, highIdx = 0;
 
     g_game.drawCount = (drawCount == MODE_DRAW_3) ? MODE_DRAW_3 : MODE_DRAW_1;
     g_game.moves = 0;
@@ -62,7 +49,7 @@ void gameInit(u8 drawCount) {
         g_game.tableauCount[i] = 0;
     }
 
-    // Generate 52 cards (mirrors Solitaire.GenerateDeck)
+    // Generate 52 cards
     for (i = 0; i < 4; i++) {
         for (j = 1; j <= 13; j++) {
             deck[idx].suit = i;
@@ -72,7 +59,7 @@ void gameInit(u8 drawCount) {
         }
     }
 
-    // Double-pass Fisher-Yates Shuffle with stronger bit mixing
+    // Double-pass Fisher-Yates Shuffle
     {
         u8 pass;
         for (pass = 0; pass < 2; pass++) {
@@ -85,11 +72,54 @@ void gameInit(u8 drawCount) {
         }
     }
 
-    // Deal to 7 tableau columns (1..7 cards, top card faceUp — mirrors SolitaireSort & SolitaireDeal)
+    // Easy-mode deal bias:
+    // Separate low/starter cards (A, 2, 3, 4) and Kings from mid cards so Aces & 2s
+    // are never trapped under deep face-down piles and flow smoothly into foundations.
+    {
+        Card starters[20]; // 4 suits * (A,2,3,4,K) = 20 cards
+        Card others[32];
+        u8 sCnt = 0, oCnt = 0;
+        u8 p = 0;
+
+        for (i = 0; i < 52; i++) {
+            if (deck[i].value <= 4 || deck[i].value == 13) {
+                starters[sCnt++] = deck[i];
+            } else {
+                others[oCnt++] = deck[i];
+            }
+        }
+
+        // Fill face-down tableau slots (21 cards) mostly with mid cards (5..Q)
+        // and put starter cards (A..4, K) into face-up tableau slots (7 cards) and top of stock!
+        // Deal order in tableau loop below:
+        // Total tableau cards = 28 (indices 0..27 of easyDeck):
+        // Face-up indices are:
+        //   i=0,j=0 -> 0
+        //   i=1,j=1 -> 7
+        //   i=2,j=2 -> 13
+        //   i=3,j=3 -> 18
+        //   i=4,j=4 -> 22
+        //   i=5,j=5 -> 25
+        //   i=6,j=6 -> 27
+        // Stock is indices 28..51 (drawn from top = index 51 down to 28).
+        for (p = 0; p < 52; p++) {
+            u8 isFaceUpSlot = (p == 0 || p == 7 || p == 13 || p == 18 || p == 22 || p == 25 || p == 27) ? 1 : 0;
+            u8 isTopStockSlot = (p >= 39) ? 1 : 0; // Top 13 cards of stock
+            if ((isFaceUpSlot || isTopStockSlot) && lowIdx < sCnt) {
+                easyDeck[p] = starters[lowIdx++];
+            } else if (highIdx < oCnt) {
+                easyDeck[p] = others[highIdx++];
+            } else {
+                easyDeck[p] = starters[lowIdx++];
+            }
+        }
+    }
+
+    // Deal to 7 tableau columns (1..7 cards, top card faceUp)
     idx = 0;
     for (i = 0; i < 7; i++) {
         for (j = i; j < 7; j++) {
-            Card c = deck[idx++];
+            Card c = easyDeck[idx++];
             c.faceUp = (j == i) ? 1 : 0;
             g_game.tableau[j][g_game.tableauCount[j]++] = c;
         }
@@ -97,7 +127,7 @@ void gameInit(u8 drawCount) {
 
     // Remaining 24 cards go to Stock pile
     while (idx < 52) {
-        Card c = deck[idx++];
+        Card c = easyDeck[idx++];
         c.faceUp = 0;
         g_game.stock[g_game.stockCount++] = c;
     }
@@ -224,8 +254,7 @@ static u8 tryMoveToTableau(u8 dstCol) {
 
     dstCount = g_game.tableauCount[dstCol];
     if (dstCount == 0) {
-        // Only King (value == 13) can be placed on an empty tableau column (mirrors Bottom() in UserInput.cs)
-        if (src.value != 13) return 0;
+        // Easy mode: allow any card or valid sub-stack to occupy an empty tableau column
     } else {
         Card dstTop = g_game.tableau[dstCol][dstCount - 1];
         if (!dstTop.faceUp) return 0;
