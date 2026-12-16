@@ -17,8 +17,6 @@ Jogo de **Paciência (Klondike)** escrito do zero em C e Assembly 65816 para **S
 ```text
 paciencia-snes/
 ├── Makefile          # Script de build para PVSnesLib + gfx4snes + wla-dx
-├── hdr.asm           # Cabeçalho ROM LoROM (256 KB) e vetores de interrupção
-├── hdr.inc           # Definições de mapa de memória SNES
 ├── data.asm          # Inclusão binária dos tilesets e paletas na ROM
 ├── gfx/
 │   ├── tileset.png   # Tileset 4bpp (16 cores): cartas, naipes, verso, mesa e fonte HUD

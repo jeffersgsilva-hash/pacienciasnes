@@ -1,5 +1,12 @@
 #include "mouse.h"
 
+/*
+ * Driver de mouse baseado na API da PVSnesLib.
+ * O ISR de VBlank da lib (com initMouse ativo) le o mouse com o timing correto e
+ * preenche mouseConnect[], mouseButton[], mousePressed[], mouse_x[], mouse_y[].
+ * Nao ler $4016/$4017 manualmente aqui: isso competiria com o ISR.
+ */
+
 SnesMouseState g_mouse;
 
 static u8 prev_left = 0;
@@ -7,37 +14,18 @@ static u8 prev_right = 0;
 static u16 dbl_click_timer = 0;
 static u8 click_stage = 0;
 
-#define REG_JOYWR   (*(volatile u8*)0x4016)
-#define REG_JOYA    (*(volatile u8*)0x4016)
-#define REG_JOYB    (*(volatile u8*)0x4017)
-#define REG_HVBJOY  (*(volatile u8*)0x4212)
+#define DBL_CLICK_FRAMES 18
 
-static u32 readRawSerial32(u8 port) {
-    u32 data = 0;
-    u8 i;
-    volatile u8 dummy;
-
-    while (REG_HVBJOY & 0x01) {}
-
-    REG_JOYWR = 0x01;
-    dummy = REG_JOYWR;
-    REG_JOYWR = 0x00;
-
-    for (i = 0; i < 32; i++) {
-        data <<= 1;
-        if (port == 0) {
-            if (REG_JOYA & 0x01) data |= 1;
-        } else {
-            if (REG_JOYB & 0x01) data |= 1;
-        }
-    }
-    return data;
+// Deslocamento do mouse: bit7 = direcao (1 = esquerda/cima), bits 0..6 = magnitude
+static s16 mouseDelta(u8 v) {
+    s16 mag = (s16)(v & 0x7F);
+    return (v & 0x80) ? -mag : mag;
 }
 
-void mouseInit(void) {
+void pmInit(void) {
     g_mouse.connected = 0;
     g_mouse.port = 0;
-    g_mouse.sensitivity = 1;
+    g_mouse.sensitivity = MOUSE_MEDIUM;
     g_mouse.x = 128;
     g_mouse.y = 112;
     g_mouse.left_held = 0;
@@ -50,58 +38,45 @@ void mouseInit(void) {
     prev_right = 0;
     dbl_click_timer = 0;
     click_stage = 0;
+
+    // Habilita leitura de mouse no ISR de VBlank (sensibilidade inicial: media)
+    initMouse(MOUSE_MEDIUM);
 }
 
-void mouseCycleSensitivity(void) {
-    volatile u8 dummy;
-    REG_JOYWR = 0x01;
-    if (g_mouse.port == 0) {
-        dummy = REG_JOYA;
-    } else {
-        dummy = REG_JOYB;
+void pmCycleSensitivity(void) {
+    if (g_mouse.connected) {
+        mouseCycleSensitivity((u16)g_mouse.port); // funcao da PVSnesLib
     }
-    REG_JOYWR = 0x00;
-    g_mouse.sensitivity = (g_mouse.sensitivity + 1) % 3;
 }
 
-void mouseUpdate(void) {
-    u32 raw0, raw1, raw;
+void pmUpdate(void) {
     u8 cur_left = 0;
     u8 cur_right = 0;
     s16 dx = 0, dy = 0;
+    u16 pad;
+    u8 speed;
 
-    raw0 = readRawSerial32(0);
-    if (((raw0 >> 16) & 0x000F) == 0x0001) {
+    if (mouseConnect[0]) {
         g_mouse.connected = 1;
         g_mouse.port = 0;
-        raw = raw0;
+    } else if (mouseConnect[1]) {
+        g_mouse.connected = 1;
+        g_mouse.port = 1;
     } else {
-        raw1 = readRawSerial32(1);
-        if (((raw1 >> 16) & 0x000F) == 0x0001) {
-            g_mouse.connected = 1;
-            g_mouse.port = 1;
-            raw = raw1;
-        } else {
-            g_mouse.connected = 0;
-            raw = raw0;
-        }
+        g_mouse.connected = 0;
     }
 
     if (g_mouse.connected) {
-        cur_right = (raw & (1UL << 23)) ? 1 : 0;
-        cur_left  = (raw & (1UL << 22)) ? 1 : 0;
-        g_mouse.sensitivity = (u8)((raw >> 20) & 0x03);
-
-        u8 y_neg = (raw & (1UL << 15)) ? 1 : 0;
-        s16 y_mag = (s16)((raw >> 8) & 0x7F);
-        dy = y_neg ? -y_mag : y_mag;
-
-        u8 x_neg = (raw & (1UL << 7)) ? 1 : 0;
-        s16 x_mag = (s16)(raw & 0x7F);
-        dx = x_neg ? -x_mag : x_mag;
+        u8 p = g_mouse.port;
+        cur_left  = (mousePressed[p] & mouse_L) ? 1 : 0;
+        cur_right = (mousePressed[p] & mouse_R) ? 1 : 0;
+        g_mouse.sensitivity = mouseSensitivity[p];
+        dx = mouseDelta(mouse_x[p]);
+        dy = mouseDelta(mouse_y[p]);
     } else {
-        u16 pad = (u16)(raw0 >> 16);
-        u8 speed = (pad & KEY_R) ? 4 : 2;
+        // Fallback: controle padrao na porta 1
+        pad = padsCurrent(0);
+        speed = (pad & KEY_R) ? 4 : 2;
         if (pad & KEY_LEFT)  dx = -speed;
         if (pad & KEY_RIGHT) dx = speed;
         if (pad & KEY_UP)    dy = -speed;
@@ -127,7 +102,7 @@ void mouseUpdate(void) {
     g_mouse.double_clicked = 0;
     if (click_stage == 1) {
         dbl_click_timer++;
-        if (dbl_click_timer > 18) {
+        if (dbl_click_timer > DBL_CLICK_FRAMES) {
             click_stage = 0;
             dbl_click_timer = 0;
         }
@@ -136,7 +111,7 @@ void mouseUpdate(void) {
         if (click_stage == 0) {
             click_stage = 1;
             dbl_click_timer = 0;
-        } else if (click_stage == 1 && dbl_click_timer <= 18) {
+        } else {
             g_mouse.double_clicked = 1;
             click_stage = 0;
             dbl_click_timer = 0;

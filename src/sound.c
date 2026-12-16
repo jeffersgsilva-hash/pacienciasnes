@@ -14,13 +14,17 @@ void soundInit(void) {
     spcBoot();
     spcAllocateSoundRegion(39);
 
-    // Register 16kHz BRR sound effects in SPC700 ARAM
-    // Pitch parameter: 4 = 16000 Hz in PVSnesLib spcSetSoundEntry
+    // Pitch da PVSnesLib: 1..6 (hz = pitch * 2000). Maximo 12 kHz.
+    // Os WAVs devem ser 8 kHz (pitch 4) ou 12 kHz (pitch 6); 16 kHz toca grave/lento.
     spcSetSoundEntry(15, 8, 4, (u16)(&sfx_click_brr_end - &sfx_click_brr), (u8*)&sfx_click_brr, &sfx_table[SFX_CLICK]);
     spcSetSoundEntry(15, 8, 4, (u16)(&sfx_card_brr_end  - &sfx_card_brr),  (u8*)&sfx_card_brr,  &sfx_table[SFX_CARD]);
     spcSetSoundEntry(15, 8, 4, (u16)(&sfx_stack_brr_end - &sfx_stack_brr), (u8*)&sfx_stack_brr, &sfx_table[SFX_STACK]);
     spcSetSoundEntry(15, 8, 4, (u16)(&sfx_error_brr_end - &sfx_error_brr), (u8*)&sfx_error_brr, &sfx_table[SFX_ERROR]);
     spcSetSoundEntry(15, 12, 4, (u16)(&sfx_win_brr_end  - &sfx_win_brr),   (u8*)&sfx_win_brr,   &sfx_table[SFX_WIN]);
+
+    // spcSetSoundEntry deixa o ponteiro da tabela apontando para a ULTIMA entrada.
+    // spcPlaySound(i) le tabela[i], entao a tabela precisa apontar para o inicio do array.
+    spcSetSoundTableEntry(&sfx_table[0]);
 
     sound_enabled = 1;
 }

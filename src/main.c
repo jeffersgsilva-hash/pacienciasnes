@@ -11,6 +11,7 @@ extern char sprites_pal, sprites_pal_end;
 // 32x32 tilemap buffer in WRAM (transferred via DMA to VRAM during VBlank)
 static u16 bg_map[1024];
 static u16 frame_counter = 0;
+static u8 title_mouse_state = 0xFF;
 
 // Helper to write a single tile at (tx, ty)
 static void setTile(u8 tx, u8 ty, u16 tileIdx) {
@@ -266,7 +267,7 @@ int main(void) {
     bgSetDisable(1);
     bgSetDisable(2);
 
-    mouseInit();
+    pmInit();
     g_game.state = STATE_TITLE;
     g_game.needsRedraw = 1;
 
@@ -274,17 +275,18 @@ int main(void) {
 
     while (1) {
         frame_counter++;
-        mouseUpdate();
+        pmUpdate();
 
         // Right-click cycles SNES Mouse speed (Slow / Medium / Fast)
         if (g_mouse.right_pressed && g_mouse.connected) {
-            mouseCycleSensitivity();
+            pmCycleSensitivity();
             soundPlay(SFX_CLICK);
         }
 
         if (g_game.state == STATE_TITLE) {
-            // Periodically refresh mouse detection status on title screen
-            if ((frame_counter & 0x0F) == 0) {
+            // Redesenha o titulo apenas quando o status de deteccao do mouse muda
+            if (g_mouse.connected != title_mouse_state) {
+                title_mouse_state = g_mouse.connected;
                 g_game.needsRedraw = 1;
             }
             if (g_mouse.left_pressed) {
@@ -311,14 +313,19 @@ int main(void) {
         updateSprites();
         soundUpdate();
 
-        // Wait for VBlank and DMA-copy updated tilemap to VRAM
-        WaitForVBlank();
+        // Renderiza o tilemap ANTES do VBlank (e lento demais para caber nele)
         if (g_game.needsRedraw) {
             if (g_game.state == STATE_TITLE) {
                 renderTitleScreen();
             } else {
                 renderBoard();
             }
+        }
+
+        WaitForVBlank();
+
+        // DMA do tilemap logo no inicio do VBlank
+        if (g_game.needsRedraw) {
             dmaCopyVram((u8*)bg_map, 0x3000, sizeof(bg_map));
             g_game.needsRedraw = 0;
         }

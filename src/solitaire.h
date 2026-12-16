@@ -58,6 +58,7 @@ typedef struct {
 
 extern SolitaireGame g_game;
 
+void rngSeed(u16 seed);
 void gameInit(u8 drawCount);
 void gameHandleClick(s16 mx, s16 my, u8 isDoubleClick);
 void gameClearSelection(void);

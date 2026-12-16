@@ -1,4 +1,4 @@
-.include "hdr.inc"
+.include "hdr.asm"
 
 .section ".rodata_sfx" superfree
 

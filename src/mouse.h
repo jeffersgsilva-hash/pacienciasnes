@@ -1,7 +1,13 @@
-#ifndef MOUSE_H
-#define MOUSE_H
+#ifndef PACIENCIA_MOUSE_H
+#define PACIENCIA_MOUSE_H
 
 #include <snes.h>
+
+/*
+ * NOTA: a PVSnesLib (snes/input.h) ja exporta mouseCycleSensitivity(u16 port),
+ * mouseSetSensitivity(), initMouse(), mouseConnect[], mouse_x[] etc.
+ * Todos os simbolos deste modulo usam o prefixo "pm" para nunca colidir com a lib.
+ */
 
 typedef struct {
     u8 connected;
@@ -19,8 +25,8 @@ typedef struct {
 
 extern SnesMouseState g_mouse;
 
-void mouseInit(void);
-void mouseUpdate(void);
-void mouseCycleSensitivity(void);
+void pmInit(void);
+void pmUpdate(void);
+void pmCycleSensitivity(void);
 
 #endif
