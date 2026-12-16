@@ -2,156 +2,166 @@
 #include "mouse.h"
 #include "solitaire.h"
 #include "sound.h"
+#include "cardgfx.h"   // gerado por tools/gen_gfx.py
 
 extern char tileset_til, tileset_til_end;
 extern char tileset_pal, tileset_pal_end;
 extern char sprites_til, sprites_til_end;
 extern char sprites_pal, sprites_pal_end;
 
-// 32x32 tilemap buffer in WRAM (transferred via DMA to VRAM during VBlank)
+// VRAM (em words): tiles do BG1 em $0000, tiles dos sprites em $4000, tilemap do BG1 em $7000
+#define VRAM_BG_TILES  0x0000
+#define VRAM_OBJ_TILES 0x4000
+#define VRAM_BG_MAP    0x7000
+
+#define DBG_ROW 27      // ultima linha visivel (224 px = 28 linhas de tiles)
+
+// Tilemap 32x32 em WRAM (copiado por DMA para a VRAM durante o VBlank)
 static u16 bg_map[1024];
 static u16 frame_counter = 0;
 static u8 title_mouse_state = 0xFF;
+static u8 dbg_dirty = 0;
 
-// Helper to write a single tile at (tx, ty)
 static void setTile(u8 tx, u8 ty, u16 tileIdx) {
     if (tx < 32 && ty < 32) {
         bg_map[(u16)ty * 32 + tx] = tileIdx;
     }
 }
 
-// Draw ASCII text string on BG1 using font tiles at index 64..127
+// Texto ASCII (32..95) usando a fonte do tileset
 static void drawText(u8 tx, u8 ty, const char *str) {
     while (*str) {
         char ch = *str++;
         if (ch >= 32 && ch < 96) {
-            setTile(tx++, ty, (u16)(64 + (ch - 32)));
+            setTile(tx++, ty, (u16)(TILE_FONT + (ch - 32)));
         } else {
-            setTile(tx++, ty, 64);
+            setTile(tx++, ty, TILE_FONT);
         }
     }
 }
 
-// Draw 3-digit integer
-static void drawNum3(u8 tx, u8 ty, u16 val) {
-    char buf[4];
-    if (val > 999) val = 999;
-    buf[0] = (char)('0' + (val / 100) % 10);
-    buf[1] = (char)('0' + (val / 10) % 10);
-    buf[2] = (char)('0' + (val % 10));
-    buf[3] = 0;
-    drawText(tx, ty, buf);
+// Texto centralizado na tela (32 colunas)
+static void drawTextCenter(u8 ty, const char *str) {
+    u8 len = 0;
+    while (str[len]) len++;
+    drawText((u8)((32 - len) >> 1), ty, str);
 }
 
-// Draw empty card slot outline (3x4 tiles)
-static void drawEmptySlot(u8 tx, u8 ty) {
-    setTile(tx + 0, ty + 0, 2);
-    setTile(tx + 1, ty + 0, 3);
-    setTile(tx + 2, ty + 0, 4);
-
-    setTile(tx + 0, ty + 1, 5);
-    setTile(tx + 1, ty + 1, 0);
-    setTile(tx + 2, ty + 1, 6);
-
-    setTile(tx + 0, ty + 2, 5);
-    setTile(tx + 1, ty + 2, 0);
-    setTile(tx + 2, ty + 2, 6);
-
-    setTile(tx + 0, ty + 3, 7);
-    setTile(tx + 1, ty + 3, 8);
-    setTile(tx + 2, ty + 3, 9);
+static void drawDec(u8 tx, u8 ty, u16 val, u8 digits) {
+    u8 i;
+    for (i = 0; i < digits; i++) {
+        setTile((u8)(tx + digits - 1 - i), ty, (u16)(TILE_FONT + 16 + (val % 10)));   // '0' = ASCII 48
+        val = val / 10;
+    }
 }
 
-// Draw face-down card back (3x4 tiles, indices 10..21)
+static void drawHex(u8 tx, u8 ty, u16 val) {
+    u8 i, d;
+    for (i = 0; i < 4; i++) {
+        d = (u8)((val >> ((3 - i) * 4)) & 0x0F);
+        if (d < 10) setTile((u8)(tx + i), ty, (u16)(TILE_FONT + 16 + d));
+        else        setTile((u8)(tx + i), ty, (u16)(TILE_FONT + 33 + (d - 10)));       // 'A' = ASCII 65
+    }
+}
+
+// Mesa de feltro verde com textura sutil
+static void fillTable(void) {
+    u16 i;
+    for (i = 0; i < 1024; i++) {
+        bg_map[i] = ((i + (i >> 5)) & 0x07) == 0 ? TILE_TEX : 0;
+    }
+}
+
+// Desenha um bloco de 4x5 tiles (carta, verso ou espaco vazio)
+static void drawCardMap(u8 tx, u8 ty, const u16 *map, u8 pal) {
+    u8 r, c;
+    u16 palBits = (u16)pal << 10;
+    for (r = 0; r < CARD_TH; r++) {
+        for (c = 0; c < CARD_TW; c++) {
+            setTile((u8)(tx + c), (u8)(ty + r), map[r * CARD_TW + c] | palBits);
+        }
+    }
+}
+
+static void drawCardFront(u8 tx, u8 ty, Card card, u8 selected) {
+    u8 idx = (u8)(card.suit * 13 + (card.value - 1));
+    drawCardMap(tx, ty, &card_map[idx][0], selected ? PAL_SELECTED : 0);
+}
+
 static void drawCardBack(u8 tx, u8 ty) {
-    u8 r, c, idx = 10;
-    for (r = 0; r < 4; r++) {
-        for (c = 0; c < 3; c++) {
-            setTile(tx + c, ty + r, idx++);
-        }
-    }
+    drawCardMap(tx, ty, &back_map[0], 0);
 }
 
-// Draw face-up card (3x4 tiles)
-static void drawCardFront(u8 tx, u8 ty, Card card) {
-    u8 isRed = (card.suit == 1 || card.suit == 2) ? 1 : 0;
-    u16 rankTile = (u16)(34 + (isRed ? 0 : 13) + (card.value - 1));
-    u16 miniSuitTile = (u16)(60 + card.suit);
-    u16 bigSuitTile = (u16)(30 + card.suit);
-
-    // Row 0: Rank + Mini-suit + Top-right corner
-    setTile(tx + 0, ty + 0, rankTile);
-    setTile(tx + 1, ty + 0, miniSuitTile);
-    setTile(tx + 2, ty + 0, 23);
-
-    // Row 1: Left border + Center suit pip + Right border
-    setTile(tx + 0, ty + 1, 24);
-    setTile(tx + 1, ty + 1, bigSuitTile);
-    setTile(tx + 2, ty + 1, 26);
-
-    // Row 2: Left border + White center + Right border
-    setTile(tx + 0, ty + 2, 24);
-    setTile(tx + 1, ty + 2, 25);
-    setTile(tx + 2, ty + 2, 26);
-
-    // Row 3: Bottom border
-    setTile(tx + 0, ty + 3, 27);
-    setTile(tx + 1, ty + 3, 28);
-    setTile(tx + 2, ty + 3, 29);
+static void drawEmptySlot(u8 tx, u8 ty) {
+    drawCardMap(tx, ty, &slot_map[0], 0);
 }
 
-// Render complete game board into bg_map[]
+// Linha de diagnostico (so na tela inicial): prova que o loop principal roda e mostra o mouse
+static void drawDebugRow(void) {
+    u8 i;
+    for (i = 0; i < 32; i++) setTile(i, DBG_ROW, 0);
+    drawText(0, DBG_ROW, "F");
+    drawDec(1, DBG_ROW, frame_counter, 5);
+    drawText(7, DBG_ROW, "X");
+    drawDec(8, DBG_ROW, (u16)g_mouse.x, 3);
+    drawText(12, DBG_ROW, "Y");
+    drawDec(13, DBG_ROW, (u16)g_mouse.y, 3);
+    drawText(17, DBG_ROW, "L");
+    drawDec(18, DBG_ROW, g_mouse.left_held, 1);
+    drawText(20, DBG_ROW, "M");
+    drawDec(21, DBG_ROW, g_mouse.connected ? (u16)(g_mouse.port + 1) : 0, 1);
+    drawText(23, DBG_ROW, "P");
+    drawHex(24, DBG_ROW, padsCurrent(0));
+}
+
+// Renderiza o tabuleiro completo em bg_map[]
 static void renderBoard(void) {
     u16 i;
     u8 col, row;
+    u8 sel = g_game.sel.active;
 
-    // 1. Fill green felt table with subtle texture
-    for (i = 0; i < 1024; i++) {
-        bg_map[i] = ((i + (i >> 5)) & 0x07) == 0 ? 1 : 0;
-    }
+    fillTable();
 
-    // 2. Top HUD Bar (Row 0)
+    // Barra superior (linha 0)
     drawText(1, 0, "PTS:");
-    drawNum3(5, 0, g_game.score);
-
+    drawDec(5, 0, g_game.score > 999 ? 999 : g_game.score, 3);
     drawText(9, 0, "MOV:");
-    drawNum3(13, 0, g_game.moves);
-
-    // Interactive HUD buttons
+    drawDec(13, 0, g_game.moves > 999 ? 999 : g_game.moves, 3);
     drawText(22, 0, "NOVO");
     drawText(27, 0, (g_game.drawCount == MODE_DRAW_1) ? "M:1" : "M:3");
 
-    // 3. Stock Pile at (tx=2, ty=2)
-    if (g_game.stockCount > 0) {
-        drawCardBack(2, 2);
-    } else {
-        drawEmptySlot(2, 2);
-    }
+    // Monte (coluna 0) na linha de tiles 1
+    if (g_game.stockCount > 0) drawCardBack(2, 1);
+    else                       drawEmptySlot(2, 1);
 
-    // 4. Waste Pile at (tx=6, ty=2) - fans up to 3 cards in Draw-3 mode
+    // Descarte (colunas 1..2): em modo 3 cartas mostra ate 3 em leque
     if (g_game.wasteCount == 0) {
-        drawEmptySlot(6, 2);
+        drawEmptySlot(6, 1);
     } else {
         u8 showCount = (g_game.drawCount == MODE_DRAW_3) ? 3 : 1;
+        u8 startIdx;
         if (showCount > g_game.wasteCount) showCount = g_game.wasteCount;
-        u8 startIdx = g_game.wasteCount - showCount;
+        startIdx = g_game.wasteCount - showCount;
         for (i = 0; i < showCount; i++) {
-            drawCardFront((u8)(6 + i * 2), 2, g_game.waste[startIdx + i]);
+            u8 top = (i == (u16)(showCount - 1)) ? 1 : 0;
+            drawCardFront((u8)(6 + i * 2), 1, g_game.waste[startIdx + i],
+                          (sel && top && g_game.sel.zone == ZONE_WASTE) ? 1 : 0);
         }
     }
 
-    // 5. Foundation Piles 0..3 at (tx=14 + col*4, ty=2)
+    // Fundacoes 0..3 (colunas 3..6)
     for (col = 0; col < 4; col++) {
         u8 tx = (u8)(14 + col * 4);
         u8 cnt = g_game.foundationCount[col];
         if (cnt == 0) {
-            drawEmptySlot(tx, 2);
+            drawEmptySlot(tx, 1);
         } else {
-            drawCardFront(tx, 2, g_game.foundation[col][cnt - 1]);
+            drawCardFront(tx, 1, g_game.foundation[col][cnt - 1],
+                          (sel && g_game.sel.zone == ZONE_FOUNDATION && g_game.sel.col == col) ? 1 : 0);
         }
     }
 
-    // 6. Tableau Columns 0..6 at (tx=2 + col*4, ty=7 + row)
+    // Colunas do tableau 0..6: cada carta desce 1 linha de tile (8 px)
     for (col = 0; col < 7; col++) {
         u8 tx = (u8)(2 + col * 4);
         u8 cnt = g_game.tableauCount[col];
@@ -159,11 +169,12 @@ static void renderBoard(void) {
             drawEmptySlot(tx, 7);
         } else {
             for (row = 0; row < cnt; row++) {
-                u8 ty = (u8)(7 + row);
-                if (ty > 24) ty = 24;
                 Card c = g_game.tableau[col][row];
+                u8 ty = (u8)(7 + row);
                 if (c.faceUp) {
-                    drawCardFront(tx, ty, c);
+                    u8 s = (sel && g_game.sel.zone == ZONE_TABLEAU && g_game.sel.col == col &&
+                            row >= g_game.sel.index) ? 1 : 0;
+                    drawCardFront(tx, ty, c, s);
                 } else {
                     drawCardBack(tx, ty);
                 }
@@ -171,98 +182,76 @@ static void renderBoard(void) {
         }
     }
 
-    // Win Banner overlay
+    // Faixa de vitoria
     if (g_game.state == STATE_WIN) {
-        drawText(7, 13, "PARABENS! VOCE VENCEU!");
-        drawText(7, 15, "CLIQUE EM NOVO P/ JOGAR");
+        for (i = 11 * 32; i < 17 * 32; i++) bg_map[i] = 0;
+        drawTextCenter(12, "PARABENS! VOCE VENCEU!");
+        drawTextCenter(14, "CLIQUE PARA JOGAR DE NOVO");
     }
 }
 
-// Render Title Screen into bg_map[]
+// Tela inicial
 static void renderTitleScreen(void) {
-    u16 i;
-    for (i = 0; i < 1024; i++) {
-        bg_map[i] = ((i + (i >> 5)) & 0x07) == 0 ? 1 : 0;
-    }
+    Card c1 = {3, 1, 1};   // As de Espadas
+    Card c2 = {2, 13, 1};  // Rei de Copas
+    Card c3 = {1, 12, 1};  // Dama de Ouros
+    Card c4 = {0, 11, 1};  // Valete de Paus
 
-    // Decorative sample cards on title screen
-    Card c1 = {3, 1, 1};  // Ace of Spades
-    Card c2 = {2, 13, 1}; // King of Hearts
-    Card c3 = {1, 12, 1}; // Queen of Diamonds
-    Card c4 = {0, 11, 1}; // Jack of Clubs
-    drawCardFront(7,  4, c1);
-    drawCardFront(11, 4, c2);
-    drawCardFront(15, 4, c3);
-    drawCardFront(19, 4, c4);
+    fillTable();
+    drawCardFront(6,  2, c1, 0);
+    drawCardFront(11, 2, c2, 0);
+    drawCardFront(16, 2, c3, 0);
+    drawCardFront(21, 2, c4, 0);
 
-    drawText(9, 10, "PACIENCIA SNES");
-    drawText(6, 12, "EDICAO MARIO PAINT MOUSE");
+    drawTextCenter(8,  "PACIENCIA SNES");
+    drawTextCenter(10, "EDICAO MARIO PAINT MOUSE");
 
-    drawText(8, 16, "MODO INICIANTE - 1 CARTA");
-    drawText(8, 19, "MODO CLASSICO  - 3 CARTAS");
+    drawTextCenter(13, "MODO INICIANTE - 1 CARTA");
+    drawTextCenter(16, "MODO CLASSICO - 3 CARTAS");
 
-    drawText(4, 24, g_mouse.connected ? "SNES MOUSE DETECTADO!" : "USE MOUSE OU CONTROLE P1");
-    drawText(4, 22, "START: INICIAR (1 CARTA)");
-    drawText(4, 26, "BOTAO DIR: VELOCIDADE MOUSE");
+    drawTextCenter(19, "START: INICIAR 1 CARTA");
+    drawTextCenter(21, g_mouse.connected ? "SNES MOUSE DETECTADO!" : "USE MOUSE OU CONTROLE P1");
+    drawTextCenter(23, "BOTAO DIR: VELOCIDADE MOUSE");
+
+    drawDebugRow();
 }
 
-// Update OAM sprites:
-// Sprite 0 (16x16): Mario Paint Hand Cursor (Tile 0 = Open Hand, Tile 2 = Grabbing Hand)
-// Sprite 1 (16x16): Gold Selection Frame around active card
+// Cursor: sprite 0 (16x16) = mao do Mario Paint (tile 0 = aberta, tile 2 = fechada)
 static void updateSprites(void) {
-    // Cursor hot-spot offset so fingertip matches (g_mouse.x, g_mouse.y)
     s16 cx = g_mouse.x - 4;
     s16 cy = g_mouse.y - 1;
+    u8 handTile;
     if (cx < 0) cx = 0;
     if (cy < 0) cy = 0;
 
-    u8 handTile = (g_mouse.left_held || g_game.sel.active) ? 2 : 0;
+    handTile = (g_mouse.left_held || g_game.sel.active) ? 2 : 0;
     oamSet(0, (u16)cx, (u16)cy, 3, 0, 0, handTile, 0);
     oamSetEx(0, OBJ_SMALL, OBJ_SHOW);
-
-    // Selection highlight bracket on active card
-    if (g_game.state == STATE_PLAY && g_game.sel.active) {
-        u16 sx = 0, sy = 0;
-        if (g_game.sel.zone == ZONE_WASTE) {
-            u8 visIdx = 0;
-            if (g_game.drawCount == MODE_DRAW_3 && g_game.wasteCount >= 3) visIdx = 2;
-            else if (g_game.drawCount == MODE_DRAW_3 && g_game.wasteCount == 2) visIdx = 1;
-            sx = (u16)((6 + visIdx * 2) * 8 + 4);
-            sy = 2 * 8 + 8;
-        } else if (g_game.sel.zone == ZONE_FOUNDATION) {
-            sx = (u16)((14 + g_game.sel.col * 4) * 8 + 4);
-            sy = 2 * 8 + 8;
-        } else if (g_game.sel.zone == ZONE_TABLEAU) {
-            u8 ty = (u8)(7 + g_game.sel.index);
-            if (ty > 24) ty = 24;
-            sx = (u16)((2 + g_game.sel.col * 4) * 8 + 4);
-            sy = (u16)(ty * 8 + 4);
-        }
-        oamSet(4, sx, sy, 2, 0, 0, 4, 0);
-        oamSetEx(4, OBJ_SMALL, OBJ_SHOW);
-    } else {
-        oamSetEx(4, OBJ_SMALL, OBJ_HIDE);
-    }
 }
 
 int main(void) {
-    // Initialize SNES hardware & SPC700 audio driver
+    u8 i;
+
     consoleInit();
     soundInit();
 
-    // Load BG1 4bpp tileset and palette into VRAM ($0000)
+    // BG1: tiles 4bpp + paleta 0
     bgInitTileSet(0, &tileset_til, &tileset_pal, 0,
                   (&tileset_til_end - &tileset_til),
                   (&tileset_pal_end - &tileset_pal),
-                  BG_16COLORS, 0x0000);
+                  BG_16COLORS, VRAM_BG_TILES);
 
-    // Load Sprite 4bpp tileset and palette into VRAM ($4000)
+    // Paleta 1 (CGRAM 16..31): igual a 0, mas com o branco das cartas amarelado (carta selecionada)
+    for (i = 0; i < 16; i++) {
+        setPaletteColor(16 + i, pal_selected[i]);
+    }
+
+    // Sprites
     oamInitGfxSet(&sprites_til, (&sprites_til_end - &sprites_til),
                   &sprites_pal, (&sprites_pal_end - &sprites_pal),
-                  0, 0x4000, OBJ_SIZE16_L32);
+                  0, VRAM_OBJ_TILES, OBJ_SIZE16_L32);
 
-    // Configure Mode 1 with BG1 tilemap at VRAM $3000
-    bgSetMapPtr(0, 0x3000, SC_32x32);
+    bgSetMapPtr(0, VRAM_BG_MAP, SC_32x32);
     setMode(BG_MODE1, 0);
     bgSetEnable(0);
     bgSetDisable(1);
@@ -278,35 +267,36 @@ int main(void) {
         frame_counter++;
         pmUpdate();
 
-        // Right-click cycles SNES Mouse speed (Slow / Medium / Fast)
+        // Botao direito do mouse alterna a velocidade
         if (g_mouse.right_pressed && g_mouse.connected) {
             pmCycleSensitivity();
             soundPlay(SFX_CLICK);
         }
 
         if (g_game.state == STATE_TITLE) {
-            // Redesenha o titulo apenas quando o status de deteccao do mouse muda
             if (g_mouse.connected != title_mouse_state) {
                 title_mouse_state = g_mouse.connected;
                 g_game.needsRedraw = 1;
             }
-            if (padsDown(0) & KEY_START) {
+            if ((padsDown(0) | padsDown(1)) & KEY_START) {
                 rngSeed((u16)(frame_counter ^ 0x5A5A));
                 soundPlay(SFX_CARD);
                 gameInit(MODE_DRAW_1);
             } else if (g_mouse.left_pressed) {
-                // Seed PRNG with exact frame & cursor position when player clicks!
                 rngSeed((u16)(frame_counter ^ (g_mouse.x << 8) ^ g_mouse.y));
                 soundPlay(SFX_CARD);
-                if (g_mouse.y >= 144 && g_mouse.y <= 164) {
-                    gameInit(MODE_DRAW_3); // Modo Classico (3 cartas)
+                if (g_mouse.y >= 120 && g_mouse.y <= 143) {
+                    gameInit(MODE_DRAW_3);   // Modo Classico (3 cartas)
                 } else {
-                    gameInit(MODE_DRAW_1); // Modo Iniciante (1 carta)
+                    gameInit(MODE_DRAW_1);   // Modo Iniciante (1 carta)
                 }
+            } else if ((frame_counter & 3) == 0) {
+                dbg_dirty = 1;               // atualiza a linha de diagnostico
             }
         } else if (g_game.state == STATE_PLAY) {
             if (g_mouse.left_pressed) {
                 gameHandleClick(g_mouse.x, g_mouse.y, g_mouse.double_clicked);
+                g_game.needsRedraw = 1;   // selecao tambem e desenhada no tilemap
             }
         } else if (g_game.state == STATE_WIN) {
             if (g_mouse.left_pressed) {
@@ -318,21 +308,24 @@ int main(void) {
         updateSprites();
         soundUpdate();
 
-        // Renderiza o tilemap ANTES do VBlank (e lento demais para caber nele)
+        // Renderiza o tilemap ANTES do VBlank (e lento demais para caber dentro dele)
         if (g_game.needsRedraw) {
-            if (g_game.state == STATE_TITLE) {
-                renderTitleScreen();
-            } else {
-                renderBoard();
-            }
+            if (g_game.state == STATE_TITLE) renderTitleScreen();
+            else                             renderBoard();
+            dbg_dirty = 0;
+        } else if (dbg_dirty) {
+            drawDebugRow();
         }
 
         WaitForVBlank();
 
-        // DMA do tilemap logo no inicio do VBlank
+        // DMA no inicio do VBlank
         if (g_game.needsRedraw) {
-            dmaCopyVram((u8*)bg_map, 0x3000, sizeof(bg_map));
+            dmaCopyVram((u8*)bg_map, VRAM_BG_MAP, sizeof(bg_map));
             g_game.needsRedraw = 0;
+        } else if (dbg_dirty) {
+            dmaCopyVram((u8*)&bg_map[DBG_ROW * 32], VRAM_BG_MAP + DBG_ROW * 32, 64);
+            dbg_dirty = 0;
         }
     }
 

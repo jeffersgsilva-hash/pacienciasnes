@@ -269,20 +269,18 @@ u8 gameCheckWin(void) {
     return (total >= 52) ? 1 : 0;
 }
 
-// Hit-test cursor coordinates (mx, my) against board layout:
-// Top bar HUD: Y = 0..7
-// Top row cards: Y = 16..47 (tiles Y=2..5)
-//   Stock: X = 16..39 (tile X=2..4)
-//   Waste: X = 48..95 (tile X=6..11, fanned if Draw 3)
-//   Foundations 0..3: X = 112..135, 144..167, 176..199, 208..231 (tiles X=14, 18, 22, 26)
-// Tableau columns 0..6: X = 16+col*32 .. 39+col*32, Y = 56..215 (tile Y=7..26, 8px vertical step per card)
+// Hit-test do cursor (mx, my) em pixels. Cartas = 4x5 tiles (32x40 px), colunas a cada 32 px:
+//   Barra superior (HUD):  Y = 0..7
+//   Linha de cima:         Y = 8..47
+//     Monte:      X = 16..47      (coluna 0)
+//     Descarte:   X = 48..111     (colunas 1..2, em leque no modo 3 cartas)
+//     Fundacao f: X = 112+32f .. 143+32f   (colunas 3..6)
+//   Tableau col c: X = 16+32c .. 47+32c, Y >= 56, cada carta desce 8 px (a ultima mostra 40 px)
 void gameHandleClick(s16 mx, s16 my, u8 isDoubleClick) {
     u8 col;
 
-    // HUD Quick Buttons on Row 0 (Y = 0..10):
-    // X = 176..215: "NEW" (New Deal)
-    // X = 220..250: "M:1/3" (Toggle Draw-1 / Draw-3)
-    if (my < 12) {
+    // Botoes da barra superior: "NOVO" (X 176..207) e "M:1/3" (X 216..239)
+    if (my < 8) {
         if (mx >= 172 && mx <= 214) {
             rngSeed((u16)(mx * 31 + my * 17 + g_game.moves));
             soundPlay(SFX_CARD);
@@ -297,16 +295,16 @@ void gameHandleClick(s16 mx, s16 my, u8 isDoubleClick) {
         }
     }
 
-    // Top Row (Y = 14..50)
-    if (my >= 14 && my <= 50) {
-        // 1. Stock Pile (X = 14..42)
-        if (mx >= 14 && mx <= 42) {
+    // Linha de cima (Y = 8..51)
+    if (my >= 8 && my <= 51) {
+        // 1. Monte
+        if (mx >= 14 && mx <= 47) {
             dealFromStock();
             return;
         }
 
-        // 2. Waste Pile (X = 46..102)
-        if (mx >= 46 && mx <= 102) {
+        // 2. Descarte
+        if (mx >= 48 && mx <= 111) {
             if (g_game.wasteCount > 0) {
                 if (g_game.sel.active && g_game.sel.zone == ZONE_WASTE) {
                     if (isDoubleClick) {
@@ -321,20 +319,20 @@ void gameHandleClick(s16 mx, s16 my, u8 isDoubleClick) {
                     g_game.sel.index = g_game.wasteCount - 1;
                     soundPlay(SFX_CLICK);
                 }
+                g_game.needsRedraw = 1;
             }
             return;
         }
 
-        // 3. Foundation Piles 0..3 (X = 112 + f*32 .. 136 + f*32)
+        // 3. Fundacoes 0..3
         for (col = 0; col < 4; col++) {
-            s16 fx0 = 110 + (s16)col * 32;
-            s16 fx1 = fx0 + 28;
+            s16 fx0 = 112 + (s16)col * 32;
+            s16 fx1 = fx0 + 31;
             if (mx >= fx0 && mx <= fx1) {
                 if (g_game.sel.active) {
                     if (g_game.sel.zone == ZONE_FOUNDATION && g_game.sel.col == col) {
                         gameClearSelection();
                     } else if (!tryMoveToFoundation(col)) {
-                        // Select top foundation card if non-empty
                         if (g_game.foundationCount[col] > 0) {
                             g_game.sel.active = 1;
                             g_game.sel.zone = ZONE_FOUNDATION;
@@ -351,16 +349,17 @@ void gameHandleClick(s16 mx, s16 my, u8 isDoubleClick) {
                     g_game.sel.index = g_game.foundationCount[col] - 1;
                     soundPlay(SFX_CLICK);
                 }
+                g_game.needsRedraw = 1;
                 return;
             }
         }
     }
 
-    // Tableau Area (Y >= 54)
-    if (my >= 54) {
+    // Tableau (Y >= 56)
+    if (my >= 56) {
         for (col = 0; col < 7; col++) {
-            s16 tx0 = 14 + (s16)col * 32;
-            s16 tx1 = tx0 + 28;
+            s16 tx0 = 16 + (s16)col * 32;
+            s16 tx1 = tx0 + 31;
             if (mx >= tx0 && mx <= tx1) {
                 u8 cnt = g_game.tableauCount[col];
 
@@ -377,7 +376,7 @@ void gameHandleClick(s16 mx, s16 my, u8 isDoubleClick) {
 
                 // Determine which card index in the column was clicked (each card steps 8px vertically; last card is 32px tall)
                 s16 relY = my - 56;
-                s16 maxY = (s16)(cnt - 1) * 8 + 32;
+                s16 maxY = (s16)(cnt - 1) * 8 + 40;
                 if (relY < 0 || relY > maxY) {
                     gameClearSelection();
                     return;
