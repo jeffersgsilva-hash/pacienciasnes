@@ -18,7 +18,7 @@ bitmaps: gfx/tileset.pic gfx/sprites.pic sfx/sfx_click.brr sfx/sfx_card.brr sfx/
 
 gfx/tileset.pic: gfx/tileset.png
 	@echo convert tileset ... $(notdir $@)
-	$(GFXCONV) -s 8 -o 16 -u 16 -p -m -i $<
+	$(GFXCONV) -s 8 -o 16 -u 16 -p -m -R -i $<
 
 gfx/sprites.pic: gfx/sprites.png
 	@echo convert sprites ... $(notdir $@)
