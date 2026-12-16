@@ -324,6 +324,7 @@ int main(void) {
                 loadGameGraphics();
                 g_game.state = STATE_TITLE;
                 g_game.needsRedraw = 1;
+                soundBgmStart();
             }
         } else if (g_game.state == STATE_TITLE) {
             if (g_mouse.connected != title_mouse_state) {
@@ -372,6 +373,7 @@ int main(void) {
             // Garante checagem continua de vitoria
             gameCheckWin();
         } else if (g_game.state == STATE_WIN) {
+            soundBgmStop();
             // Conta o timer de auto-reinicio e aceita clique para reiniciar na hora
             if (g_mouse.left_pressed || (padTrig & (KEY_START | KEY_A))) {
                 soundPlay(SFX_CARD);

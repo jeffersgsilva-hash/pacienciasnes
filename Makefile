@@ -14,7 +14,7 @@ all: bitmaps $(ROMNAME).sfc
 
 $(ROMNAME).sfc: $(OFILES)
 
-bitmaps: gfx/tileset.pic gfx/sprites.pic gfx/splash.pic sfx/sfx_click.brr sfx/sfx_card.brr sfx/sfx_stack.brr sfx/sfx_error.brr sfx/sfx_win.brr
+bitmaps: gfx/tileset.pic gfx/sprites.pic gfx/splash.pic sfx/sfx_click.brr sfx/sfx_card.brr sfx/sfx_stack.brr sfx/sfx_error.brr sfx/sfx_win.brr sfx/sfx_bgm.brr
 
 gfx/tileset.pic: gfx/tileset.png
 	@echo convert tileset ... $(notdir $@)

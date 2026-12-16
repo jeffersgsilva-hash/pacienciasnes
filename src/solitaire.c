@@ -3,18 +3,23 @@
 
 SolitaireGame g_game;
 
-// Hardware-assisted LFSR PRNG seeded by frame counter + mouse jitter
+// Multi-step 16-bit LFSR PRNG (avoids low-bit correlation)
 static u16 rng_state = 0xACE1u;
 
 static u16 rngNext(void) {
-    u16 bit = ((rng_state >> 0) ^ (rng_state >> 2) ^ (rng_state >> 3) ^ (rng_state >> 5)) & 1u;
-    rng_state = (rng_state >> 1) | (bit << 15);
-    return rng_state;
+    u8 step;
+    for (step = 0; step < 8; step++) {
+        u16 bit = ((rng_state >> 0) ^ (rng_state >> 2) ^ (rng_state >> 3) ^ (rng_state >> 5)) & 1u;
+        rng_state = (u16)((rng_state >> 1) | (bit << 15));
+    }
+    return (u16)(rng_state ^ (rng_state >> 8) ^ (rng_state << 5));
 }
 
 void rngSeed(u16 seed) {
-    if (seed != 0) rng_state ^= seed;
+    u8 i;
+    if (seed != 0) rng_state ^= (u16)(seed * 257u + 0x5555u);
     if (rng_state == 0) rng_state = 0xACE1u;
+    for (i = 0; i < 8; i++) rngNext();
 }
 
 static u8 isRedSuit(u8 suit) {
@@ -43,7 +48,7 @@ static u8 allCardsUncoveredAndStockEmpty(void) {
 }
 
 static void autoCascadeToFoundation(void) {
-    u8 cascadeAll = allCardsUncoveredAndStockEmpty();
+    u8 cascadeAll;
     u8 movedAny = 1;
 
     while (movedAny) {
@@ -66,7 +71,9 @@ static void autoCascadeToFoundation(void) {
                             if (topF.suit == topC.suit && topC.value == topF.value + 1) canGo = 1;
                         }
                         if (canGo) {
-                            g_game.foundation[f][fCnt] = topC;
+                            g_game.foundation[f][fCnt].suit = topC.suit;
+                            g_game.foundation[f][fCnt].value = topC.value;
+                            g_game.foundation[f][fCnt].faceUp = 1;
                             g_game.foundationCount[f]++;
                             g_game.tableauCount[c]--;
                             g_game.score += 10;
@@ -96,7 +103,9 @@ static void autoCascadeToFoundation(void) {
                         if (topF.suit == topW.suit && topW.value == topF.value + 1) canGo = 1;
                     }
                     if (canGo) {
-                        g_game.foundation[f][fCnt] = topW;
+                        g_game.foundation[f][fCnt].suit = topW.suit;
+                        g_game.foundation[f][fCnt].value = topW.value;
+                        g_game.foundation[f][fCnt].faceUp = 1;
                         g_game.foundationCount[f]++;
                         g_game.wasteCount--;
                         g_game.score += 10;
@@ -109,11 +118,19 @@ static void autoCascadeToFoundation(void) {
     }
 }
 
+static void swapDeckBytes(u8 *deck, u8 a, u8 b) {
+    u8 tmp = deck[a];
+    deck[a] = deck[b];
+    deck[b] = tmp;
+}
+
 void gameInit(u8 drawCount) {
-    Card deck[52];
-    Card easyDeck[52];
-    u8 i, j, idx = 0;
-    u8 pIdx = 0, bIdx = 0;
+    // Use 1-byte card IDs (0..51) during shuffle so 816-tcc never corrupts struct copies!
+    // id = suit * 13 + (value - 1)  -->  suit = id / 13, value = (id % 13) + 1
+    u8 deck[52];
+    u8 i, j, idx;
+    static const u8 goodSlots[12] = {0, 7, 13, 18, 22, 25, 27, 51, 50, 49, 48, 47};
+    u8 gPos = 0;
 
     g_game.drawCount = (drawCount == MODE_DRAW_3) ? MODE_DRAW_3 : MODE_DRAW_1;
     win_auto_timer = 0;
@@ -130,74 +147,53 @@ void gameInit(u8 drawCount) {
         g_game.tableauCount[i] = 0;
     }
 
-    // Generate 52 unique cards (4 suits x values 1..13)
-    for (i = 0; i < 4; i++) {
-        for (j = 1; j <= 13; j++) {
-            deck[idx].suit = i;
-            deck[idx].value = j;
-            deck[idx].faceUp = 0;
-            idx++;
+    // 1. Initialize exact 52 unique cards (0..51)
+    for (i = 0; i < 52; i++) {
+        deck[i] = i;
+    }
+
+    // 2. Clean 1-byte Fisher-Yates shuffle (2 passes, strictly in-place swaps)
+    for (j = 0; j < 2; j++) {
+        for (i = 51; i > 0; i--) {
+            u8 k = (u8)(rngNext() % (u16)(i + 1));
+            swapDeckBytes(deck, i, k);
         }
     }
 
-    // Double-pass Fisher-Yates Shuffle
-    {
-        u8 pass;
-        for (pass = 0; pass < 2; pass++) {
-            for (i = 51; i > 0; i--) {
-                u8 k = (u8)(rngNext() % (u16)(i + 1));
-                Card tmp = deck[k];
-                deck[k] = deck[i];
-                deck[i] = tmp;
+    // 3. Easy-mode accessibility via pure in-place swaps (100% preserves 52 unique cards!)
+    for (i = 0; i < 52 && gPos < 10; i++) {
+        u8 val = (u8)(deck[i] % 13);
+        if (val == 0 || val == 1) {
+            u8 target = goodSlots[gPos];
+            u8 tVal = (u8)(deck[target] % 13);
+            if (tVal != 0 && tVal != 1) {
+                swapDeckBytes(deck, i, target);
             }
+            gPos++;
         }
     }
 
-    // Put Aces, 2s, 3s and Kings into priority slots (face-up tableau & top of stock)
-    // so the player isn't blocked by buried low cards or locked-out Kings
-    {
-        Card priority[24];
-        Card rest[28];
-        u8 prCnt = 0, rsCnt = 0;
-        u8 slot;
-
-        for (i = 0; i < 52; i++) {
-            if (deck[i].value <= 3 || deck[i].value == 13) {
-                priority[prCnt++] = deck[i];
-            } else {
-                rest[rsCnt++] = deck[i];
-            }
-        }
-
-        // Slots 0, 7, 13, 18, 22, 25, 27 are face-up tableau cards; 36..51 are top stock draws
-        for (slot = 0; slot < 52; slot++) {
-            u8 isPrioritySlot = (slot == 0 || slot == 7 || slot == 13 || slot == 18 ||
-                                 slot == 22 || slot == 25 || slot == 27 || slot >= 36) ? 1 : 0;
-            if (isPrioritySlot && pIdx < prCnt) {
-                easyDeck[slot] = priority[pIdx++];
-            } else if (bIdx < rsCnt) {
-                easyDeck[slot] = rest[bIdx++];
-            } else {
-                easyDeck[slot] = priority[pIdx++];
-            }
-        }
-    }
-
-    // Deal to 7 tableau columns (1..7 cards, top card faceUp)
+    // 4. Deal to 7 tableau columns (1..7 cards, top card faceUp)
     idx = 0;
     for (i = 0; i < 7; i++) {
         for (j = i; j < 7; j++) {
-            Card c = easyDeck[idx++];
-            c.faceUp = (j == i) ? 1 : 0;
-            g_game.tableau[j][g_game.tableauCount[j]++] = c;
+            u8 id = deck[idx++];
+            u8 cnt = g_game.tableauCount[j];
+            g_game.tableau[j][cnt].suit = (u8)(id / 13);
+            g_game.tableau[j][cnt].value = (u8)((id % 13) + 1);
+            g_game.tableau[j][cnt].faceUp = (j == i) ? 1 : 0;
+            g_game.tableauCount[j] = (u8)(cnt + 1);
         }
     }
 
-    // Remaining 24 cards go to Stock pile
+    // 5. Remaining 24 cards go to Stock pile
     while (idx < 52) {
-        Card c = easyDeck[idx++];
-        c.faceUp = 0;
-        g_game.stock[g_game.stockCount++] = c;
+        u8 id = deck[idx++];
+        u8 sc = g_game.stockCount;
+        g_game.stock[sc].suit = (u8)(id / 13);
+        g_game.stock[sc].value = (u8)((id % 13) + 1);
+        g_game.stock[sc].faceUp = 0;
+        g_game.stockCount = (u8)(sc + 1);
     }
 
     autoCascadeToFoundation();
@@ -215,9 +211,11 @@ static void dealFromStock(void) {
         count = g_game.drawCount;
         if (count > g_game.stockCount) count = g_game.stockCount;
         for (i = 0; i < count; i++) {
-            Card c = g_game.stock[--g_game.stockCount];
-            c.faceUp = 1;
-            g_game.waste[g_game.wasteCount++] = c;
+            u8 sIdx = --g_game.stockCount;
+            u8 wIdx = g_game.wasteCount++;
+            g_game.waste[wIdx].suit = g_game.stock[sIdx].suit;
+            g_game.waste[wIdx].value = g_game.stock[sIdx].value;
+            g_game.waste[wIdx].faceUp = 1;
         }
         autoCascadeToFoundation();
         g_game.moves++;
@@ -230,9 +228,11 @@ static void dealFromStock(void) {
     } else if (g_game.wasteCount > 0) {
         // Restack waste back into stock in original order
         while (g_game.wasteCount > 0) {
-            Card c = g_game.waste[--g_game.wasteCount];
-            c.faceUp = 0;
-            g_game.stock[g_game.stockCount++] = c;
+            u8 wIdx = --g_game.wasteCount;
+            u8 sIdx = g_game.stockCount++;
+            g_game.stock[sIdx].suit = g_game.waste[wIdx].suit;
+            g_game.stock[sIdx].value = g_game.waste[wIdx].value;
+            g_game.stock[sIdx].faceUp = 0;
         }
         if (g_game.score >= 20) g_game.score -= 20;
         else g_game.score = 0;
@@ -358,7 +358,10 @@ static u8 tryMoveToTableau(u8 dstCol) {
         if (g_game.tableauCount[dstCol] + countToMove > 19) return 0;
 
         for (k = 0; k < countToMove; k++) {
-            g_game.tableau[dstCol][g_game.tableauCount[dstCol]++] = g_game.tableau[sc][startIdx + k];
+            u8 dIdx = g_game.tableauCount[dstCol]++;
+            g_game.tableau[dstCol][dIdx].suit = g_game.tableau[sc][startIdx + k].suit;
+            g_game.tableau[dstCol][dIdx].value = g_game.tableau[sc][startIdx + k].value;
+            g_game.tableau[dstCol][dIdx].faceUp = g_game.tableau[sc][startIdx + k].faceUp;
         }
         g_game.tableauCount[sc] = startIdx;
 
