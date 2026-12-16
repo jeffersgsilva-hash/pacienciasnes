@@ -3,18 +3,33 @@
 
 SolitaireGame g_game;
 
-// Hardware-assisted LFSR PRNG seeded by frame counter + mouse jitter
+// Multi-step LFSR + bit-mixing PRNG seeded by frame counter + mouse jitter
 static u16 rng_state = 0xACE1u;
 
+static u16 rngStep16(u16 x) {
+    u16 bit = ((x >> 0) ^ (x >> 2) ^ (x >> 3) ^ (x >> 5)) & 1u;
+    return (u16)((x >> 1) | (bit << 15));
+}
+
 static u16 rngNext(void) {
-    u16 bit = ((rng_state >> 0) ^ (rng_state >> 2) ^ (rng_state >> 3) ^ (rng_state >> 5)) & 1u;
-    rng_state = (rng_state >> 1) | (bit << 15);
-    return rng_state;
+    u8 step;
+    for (step = 0; step < 8; step++) {
+        rng_state = rngStep16(rng_state);
+    }
+    return (u16)(rng_state ^ (rng_state >> 8) ^ (rng_state << 5));
 }
 
 void rngSeed(u16 seed) {
-    if (seed != 0) rng_state ^= seed;
-    if (rng_state == 0) rng_state = 0xACE1u;
+    u8 i;
+    if (seed != 0) {
+        rng_state ^= (u16)(seed * 257u + 0x5555u);
+    }
+    if (rng_state == 0) {
+        rng_state = 0xACE1u;
+    }
+    for (i = 0; i < 16; i++) {
+        rng_state = rngStep16(rng_state);
+    }
 }
 
 static u8 isRedSuit(u8 suit) {
@@ -57,12 +72,17 @@ void gameInit(u8 drawCount) {
         }
     }
 
-    // Fisher-Yates Shuffle (mirrors Solitaire.Shuffle)
-    for (i = 51; i > 0; i--) {
-        u8 k = (u8)(rngNext() % (i + 1));
-        Card tmp = deck[k];
-        deck[k] = deck[i];
-        deck[i] = tmp;
+    // Double-pass Fisher-Yates Shuffle with stronger bit mixing
+    {
+        u8 pass;
+        for (pass = 0; pass < 2; pass++) {
+            for (i = 51; i > 0; i--) {
+                u8 k = (u8)(rngNext() % (u16)(i + 1));
+                Card tmp = deck[k];
+                deck[k] = deck[i];
+                deck[i] = tmp;
+            }
+        }
     }
 
     // Deal to 7 tableau columns (1..7 cards, top card faceUp — mirrors SolitaireSort & SolitaireDeal)
