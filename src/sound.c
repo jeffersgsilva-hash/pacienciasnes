@@ -25,8 +25,6 @@ void soundInit(void) {
     spcSetSoundEntry(15, 12, 4, (u16)(&sfx_win_brr_end  - &sfx_win_brr),   (u8*)&sfx_win_brr,   &sfx_table[SFX_WIN]);
     spcSetSoundEntry(9, 8, 4, (u16)(&sfx_bgm_brr_end   - &sfx_bgm_brr),   (u8*)&sfx_bgm_brr,   &sfx_table[SFX_BGM]);
 
-    // spcSetSoundEntry deixa o ponteiro da tabela apontando para a ULTIMA entrada.
-    // spcPlaySound(i) le tabela[i], entao a tabela precisa apontar para o inicio do array.
     spcSetSoundTableEntry(&sfx_table[0]);
 
     sound_enabled = 1;
@@ -54,13 +52,11 @@ void soundBgmStop(void) {
 
 void soundUpdate(void) {
     if (sound_enabled && bgm_playing) {
-        // Re-trigger loop every ~10 seconds (600 frames at 60Hz) so background music keeps playing smoothly
         bgm_timer++;
-        if (bgm_timer >= 600) {
+        if (bgm_timer >= 40) {
             bgm_timer = 0;
             spcPlaySound(SFX_BGM);
         }
     }
-    // Must be called once per frame to keep SPC700 FIFO synchronized
     spcProcess();
 }
