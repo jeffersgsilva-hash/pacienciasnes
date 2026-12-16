@@ -202,6 +202,7 @@ static void renderTitleScreen(void) {
     drawText(8, 19, "MODO CLASSICO  - 3 CARTAS");
 
     drawText(4, 24, g_mouse.connected ? "SNES MOUSE DETECTADO!" : "USE MOUSE OU CONTROLE P1");
+    drawText(4, 22, "START: INICIAR (1 CARTA)");
     drawText(4, 26, "BOTAO DIR: VELOCIDADE MOUSE");
 }
 
@@ -289,7 +290,11 @@ int main(void) {
                 title_mouse_state = g_mouse.connected;
                 g_game.needsRedraw = 1;
             }
-            if (g_mouse.left_pressed) {
+            if (padsDown(0) & KEY_START) {
+                rngSeed((u16)(frame_counter ^ 0x5A5A));
+                soundPlay(SFX_CARD);
+                gameInit(MODE_DRAW_1);
+            } else if (g_mouse.left_pressed) {
                 // Seed PRNG with exact frame & cursor position when player clicks!
                 rngSeed((u16)(frame_counter ^ (g_mouse.x << 8) ^ g_mouse.y));
                 soundPlay(SFX_CARD);
