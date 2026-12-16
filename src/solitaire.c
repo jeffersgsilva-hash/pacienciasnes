@@ -29,13 +29,94 @@ void gameClearSelection(void) {
     g_game.sel.index = 0;
 }
 
+static u16 win_auto_timer = 0;
+
+static u8 allCardsUncoveredAndStockEmpty(void) {
+    u8 c, idx;
+    if (g_game.stockCount > 0 || g_game.wasteCount > 0) return 0;
+    for (c = 0; c < 7; c++) {
+        for (idx = 0; idx < g_game.tableauCount[c]; idx++) {
+            if (!g_game.tableau[c][idx].faceUp) return 0;
+        }
+    }
+    return 1;
+}
+
+static void autoCascadeToFoundation(void) {
+    u8 cascadeAll = allCardsUncoveredAndStockEmpty();
+    u8 movedAny = 1;
+
+    while (movedAny) {
+        u8 c, f;
+        movedAny = 0;
+        cascadeAll = allCardsUncoveredAndStockEmpty();
+
+        // Check top card of each tableau column
+        for (c = 0; c < 7; c++) {
+            u8 cnt = g_game.tableauCount[c];
+            if (cnt > 0 && g_game.tableau[c][cnt - 1].faceUp) {
+                Card topC = g_game.tableau[c][cnt - 1];
+                if (cascadeAll || topC.value <= 2) {
+                    for (f = 0; f < 4; f++) {
+                        u8 fCnt = g_game.foundationCount[f];
+                        u8 canGo = 0;
+                        if (fCnt == 0 && topC.value == 1) canGo = 1;
+                        else if (fCnt > 0) {
+                            Card topF = g_game.foundation[f][fCnt - 1];
+                            if (topF.suit == topC.suit && topC.value == topF.value + 1) canGo = 1;
+                        }
+                        if (canGo) {
+                            g_game.foundation[f][fCnt] = topC;
+                            g_game.foundationCount[f]++;
+                            g_game.tableauCount[c]--;
+                            g_game.score += 10;
+                            if (g_game.tableauCount[c] > 0 && !g_game.tableau[c][g_game.tableauCount[c] - 1].faceUp) {
+                                g_game.tableau[c][g_game.tableauCount[c] - 1].faceUp = 1;
+                                g_game.score += 5;
+                            }
+                            movedAny = 1;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (movedAny) break;
+        }
+
+        // Check top card of waste pile
+        if (!movedAny && g_game.wasteCount > 0) {
+            Card topW = g_game.waste[g_game.wasteCount - 1];
+            if (topW.value <= 2) {
+                for (f = 0; f < 4; f++) {
+                    u8 fCnt = g_game.foundationCount[f];
+                    u8 canGo = 0;
+                    if (fCnt == 0 && topW.value == 1) canGo = 1;
+                    else if (fCnt > 0) {
+                        Card topF = g_game.foundation[f][fCnt - 1];
+                        if (topF.suit == topW.suit && topW.value == topF.value + 1) canGo = 1;
+                    }
+                    if (canGo) {
+                        g_game.foundation[f][fCnt] = topW;
+                        g_game.foundationCount[f]++;
+                        g_game.wasteCount--;
+                        g_game.score += 10;
+                        movedAny = 1;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+}
+
 void gameInit(u8 drawCount) {
     Card deck[52];
     Card easyDeck[52];
     u8 i, j, idx = 0;
-    u8 lowIdx = 0, highIdx = 0;
+    u8 pIdx = 0, bIdx = 0;
 
     g_game.drawCount = (drawCount == MODE_DRAW_3) ? MODE_DRAW_3 : MODE_DRAW_1;
+    win_auto_timer = 0;
     g_game.moves = 0;
     g_game.score = 0;
     g_game.stockCount = 0;
@@ -49,7 +130,7 @@ void gameInit(u8 drawCount) {
         g_game.tableauCount[i] = 0;
     }
 
-    // Generate 52 cards
+    // Generate 52 unique cards (4 suits x values 1..13)
     for (i = 0; i < 4; i++) {
         for (j = 1; j <= 13; j++) {
             deck[idx].suit = i;
@@ -72,45 +153,32 @@ void gameInit(u8 drawCount) {
         }
     }
 
-    // Easy-mode deal bias:
-    // Separate low/starter cards (A, 2, 3, 4) and Kings from mid cards so Aces & 2s
-    // are never trapped under deep face-down piles and flow smoothly into foundations.
+    // Put Aces, 2s, 3s and Kings into priority slots (face-up tableau & top of stock)
+    // so the player isn't blocked by buried low cards or locked-out Kings
     {
-        Card starters[20]; // 4 suits * (A,2,3,4,K) = 20 cards
-        Card others[32];
-        u8 sCnt = 0, oCnt = 0;
-        u8 p = 0;
+        Card priority[24];
+        Card rest[28];
+        u8 prCnt = 0, rsCnt = 0;
+        u8 slot;
 
         for (i = 0; i < 52; i++) {
-            if (deck[i].value <= 4 || deck[i].value == 13) {
-                starters[sCnt++] = deck[i];
+            if (deck[i].value <= 3 || deck[i].value == 13) {
+                priority[prCnt++] = deck[i];
             } else {
-                others[oCnt++] = deck[i];
+                rest[rsCnt++] = deck[i];
             }
         }
 
-        // Fill face-down tableau slots (21 cards) mostly with mid cards (5..Q)
-        // and put starter cards (A..4, K) into face-up tableau slots (7 cards) and top of stock!
-        // Deal order in tableau loop below:
-        // Total tableau cards = 28 (indices 0..27 of easyDeck):
-        // Face-up indices are:
-        //   i=0,j=0 -> 0
-        //   i=1,j=1 -> 7
-        //   i=2,j=2 -> 13
-        //   i=3,j=3 -> 18
-        //   i=4,j=4 -> 22
-        //   i=5,j=5 -> 25
-        //   i=6,j=6 -> 27
-        // Stock is indices 28..51 (drawn from top = index 51 down to 28).
-        for (p = 0; p < 52; p++) {
-            u8 isFaceUpSlot = (p == 0 || p == 7 || p == 13 || p == 18 || p == 22 || p == 25 || p == 27) ? 1 : 0;
-            u8 isTopStockSlot = (p >= 39) ? 1 : 0; // Top 13 cards of stock
-            if ((isFaceUpSlot || isTopStockSlot) && lowIdx < sCnt) {
-                easyDeck[p] = starters[lowIdx++];
-            } else if (highIdx < oCnt) {
-                easyDeck[p] = others[highIdx++];
+        // Slots 0, 7, 13, 18, 22, 25, 27 are face-up tableau cards; 36..51 are top stock draws
+        for (slot = 0; slot < 52; slot++) {
+            u8 isPrioritySlot = (slot == 0 || slot == 7 || slot == 13 || slot == 18 ||
+                                 slot == 22 || slot == 25 || slot == 27 || slot >= 36) ? 1 : 0;
+            if (isPrioritySlot && pIdx < prCnt) {
+                easyDeck[slot] = priority[pIdx++];
+            } else if (bIdx < rsCnt) {
+                easyDeck[slot] = rest[bIdx++];
             } else {
-                easyDeck[p] = starters[lowIdx++];
+                easyDeck[slot] = priority[pIdx++];
             }
         }
     }
@@ -132,6 +200,8 @@ void gameInit(u8 drawCount) {
         g_game.stock[g_game.stockCount++] = c;
     }
 
+    autoCascadeToFoundation();
+
     g_game.state = STATE_PLAY;
     g_game.needsRedraw = 1;
 }
@@ -149,8 +219,14 @@ static void dealFromStock(void) {
             c.faceUp = 1;
             g_game.waste[g_game.wasteCount++] = c;
         }
+        autoCascadeToFoundation();
         g_game.moves++;
-        soundPlay(SFX_CARD);
+        if (gameCheckWin()) {
+            g_game.state = STATE_WIN;
+            soundPlay(SFX_WIN);
+        } else {
+            soundPlay(SFX_CARD);
+        }
     } else if (g_game.wasteCount > 0) {
         // Restack waste back into stock in original order
         while (g_game.wasteCount > 0) {
@@ -293,10 +369,16 @@ static u8 tryMoveToTableau(u8 dstCol) {
         }
     }
 
+    autoCascadeToFoundation();
     g_game.moves++;
     gameClearSelection();
     g_game.needsRedraw = 1;
-    soundPlay(SFX_CARD);
+    if (gameCheckWin()) {
+        g_game.state = STATE_WIN;
+        soundPlay(SFX_WIN);
+    } else {
+        soundPlay(SFX_CARD);
+    }
     return 1;
 }
 
@@ -311,11 +393,28 @@ void gameAutoMove(void) {
     soundPlay(SFX_ERROR);
 }
 
-// Check if all 4 foundations have 13 cards (total 52 — mirrors ScoreKeeper.HasWon())
+// Check if all 4 foundations have 13 cards (total 52) and auto-restart after victory fanfare
 u8 gameCheckWin(void) {
     u8 total = g_game.foundationCount[0] + g_game.foundationCount[1] +
                g_game.foundationCount[2] + g_game.foundationCount[3];
-    return (total >= 52) ? 1 : 0;
+    if (total >= 52) {
+        if (g_game.state != STATE_WIN) {
+            g_game.state = STATE_WIN;
+            g_game.needsRedraw = 1;
+            win_auto_timer = 1;
+            soundPlay(SFX_WIN);
+        } else {
+            win_auto_timer++;
+            // Auto-restart new deal after ~3 seconds (180 frames at 60Hz)
+            if (win_auto_timer >= 180) {
+                rngSeed((u16)(g_game.moves * 37u + win_auto_timer));
+                gameInit(g_game.drawCount);
+                return 0;
+            }
+        }
+        return 1;
+    }
+    return 0;
 }
 
 // Hit-test do cursor (mx, my) em pixels. Cartas = 4x5 tiles (32x40 px), colunas a cada 32 px:
@@ -327,6 +426,14 @@ u8 gameCheckWin(void) {
 //   Tableau col c: X = 16+32c .. 47+32c, Y >= 56, cada carta desce 8 px (a ultima mostra 40 px)
 void gameHandleClick(s16 mx, s16 my, u8 isDoubleClick) {
     u8 col;
+
+    // Clicking anywhere after winning immediately starts a new game
+    if (g_game.state == STATE_WIN) {
+        rngSeed((u16)(mx * 31 + my * 17 + g_game.moves));
+        soundPlay(SFX_CARD);
+        gameInit(g_game.drawCount);
+        return;
+    }
 
     // Botoes da barra superior: "NOVO" (X 176..207) e "M:1/3" (X 216..239)
     if (my < 8) {
@@ -441,10 +548,16 @@ void gameHandleClick(s16 mx, s16 my, u8 isDoubleClick) {
                     if (clickedIdx == cnt - 1) {
                         g_game.tableau[col][clickedIdx].faceUp = 1;
                         g_game.score += 5;
+                        autoCascadeToFoundation();
                         g_game.moves++;
                         gameClearSelection();
                         g_game.needsRedraw = 1;
-                        soundPlay(SFX_CARD);
+                        if (gameCheckWin()) {
+                            g_game.state = STATE_WIN;
+                            soundPlay(SFX_WIN);
+                        } else {
+                            soundPlay(SFX_CARD);
+                        }
                     } else {
                         soundPlay(SFX_ERROR);
                     }
