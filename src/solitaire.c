@@ -3,23 +3,18 @@
 
 SolitaireGame g_game;
 
-// Multi-step 16-bit LFSR PRNG (avoids low-bit correlation)
+// Hardware-assisted LFSR PRNG seeded by frame counter + mouse jitter
 static u16 rng_state = 0xACE1u;
 
 static u16 rngNext(void) {
-    u8 step;
-    for (step = 0; step < 8; step++) {
-        u16 bit = ((rng_state >> 0) ^ (rng_state >> 2) ^ (rng_state >> 3) ^ (rng_state >> 5)) & 1u;
-        rng_state = (u16)((rng_state >> 1) | (bit << 15));
-    }
-    return (u16)(rng_state ^ (rng_state >> 8) ^ (rng_state << 5));
+    u16 bit = ((rng_state >> 0) ^ (rng_state >> 2) ^ (rng_state >> 3) ^ (rng_state >> 5)) & 1u;
+    rng_state = (rng_state >> 1) | (bit << 15);
+    return rng_state;
 }
 
 void rngSeed(u16 seed) {
-    u8 i;
-    if (seed != 0) rng_state ^= (u16)(seed * 257u + 0x5555u);
+    if (seed != 0) rng_state ^= seed;
     if (rng_state == 0) rng_state = 0xACE1u;
-    for (i = 0; i < 8; i++) rngNext();
 }
 
 static u8 isRedSuit(u8 suit) {
@@ -34,106 +29,11 @@ void gameClearSelection(void) {
     g_game.sel.index = 0;
 }
 
-static u16 win_auto_timer = 0;
-
-static u8 allCardsUncoveredAndStockEmpty(void) {
-    u8 c, idx;
-    if (g_game.stockCount > 0 || g_game.wasteCount > 0) return 0;
-    for (c = 0; c < 7; c++) {
-        for (idx = 0; idx < g_game.tableauCount[c]; idx++) {
-            if (!g_game.tableau[c][idx].faceUp) return 0;
-        }
-    }
-    return 1;
-}
-
-static void autoCascadeToFoundation(void) {
-    u8 cascadeAll;
-    u8 movedAny = 1;
-
-    while (movedAny) {
-        u8 c, f;
-        movedAny = 0;
-        cascadeAll = allCardsUncoveredAndStockEmpty();
-
-        // Check top card of each tableau column
-        for (c = 0; c < 7; c++) {
-            u8 cnt = g_game.tableauCount[c];
-            if (cnt > 0 && g_game.tableau[c][cnt - 1].faceUp) {
-                Card topC = g_game.tableau[c][cnt - 1];
-                if (cascadeAll || topC.value <= 2) {
-                    for (f = 0; f < 4; f++) {
-                        u8 fCnt = g_game.foundationCount[f];
-                        u8 canGo = 0;
-                        if (fCnt == 0 && topC.value == 1) canGo = 1;
-                        else if (fCnt > 0) {
-                            Card topF = g_game.foundation[f][fCnt - 1];
-                            if (topF.suit == topC.suit && topC.value == topF.value + 1) canGo = 1;
-                        }
-                        if (canGo) {
-                            g_game.foundation[f][fCnt].suit = topC.suit;
-                            g_game.foundation[f][fCnt].value = topC.value;
-                            g_game.foundation[f][fCnt].faceUp = 1;
-                            g_game.foundationCount[f]++;
-                            g_game.tableauCount[c]--;
-                            g_game.score += 10;
-                            if (g_game.tableauCount[c] > 0 && !g_game.tableau[c][g_game.tableauCount[c] - 1].faceUp) {
-                                g_game.tableau[c][g_game.tableauCount[c] - 1].faceUp = 1;
-                                g_game.score += 5;
-                            }
-                            movedAny = 1;
-                            break;
-                        }
-                    }
-                }
-            }
-            if (movedAny) break;
-        }
-
-        // Check top card of waste pile
-        if (!movedAny && g_game.wasteCount > 0) {
-            Card topW = g_game.waste[g_game.wasteCount - 1];
-            if (topW.value <= 2) {
-                for (f = 0; f < 4; f++) {
-                    u8 fCnt = g_game.foundationCount[f];
-                    u8 canGo = 0;
-                    if (fCnt == 0 && topW.value == 1) canGo = 1;
-                    else if (fCnt > 0) {
-                        Card topF = g_game.foundation[f][fCnt - 1];
-                        if (topF.suit == topW.suit && topW.value == topF.value + 1) canGo = 1;
-                    }
-                    if (canGo) {
-                        g_game.foundation[f][fCnt].suit = topW.suit;
-                        g_game.foundation[f][fCnt].value = topW.value;
-                        g_game.foundation[f][fCnt].faceUp = 1;
-                        g_game.foundationCount[f]++;
-                        g_game.wasteCount--;
-                        g_game.score += 10;
-                        movedAny = 1;
-                        break;
-                    }
-                }
-            }
-        }
-    }
-}
-
-static void swapDeckBytes(u8 *deck, u8 a, u8 b) {
-    u8 tmp = deck[a];
-    deck[a] = deck[b];
-    deck[b] = tmp;
-}
-
 void gameInit(u8 drawCount) {
-    // Use 1-byte card IDs (0..51) during shuffle so 816-tcc never corrupts struct copies!
-    // id = suit * 13 + (value - 1)  -->  suit = id / 13, value = (id % 13) + 1
-    u8 deck[52];
-    u8 i, j, idx;
-    static const u8 goodSlots[12] = {0, 7, 13, 18, 22, 25, 27, 51, 50, 49, 48, 47};
-    u8 gPos = 0;
+    Card deck[52];
+    u8 i, j, idx = 0;
 
     g_game.drawCount = (drawCount == MODE_DRAW_3) ? MODE_DRAW_3 : MODE_DRAW_1;
-    win_auto_timer = 0;
     g_game.moves = 0;
     g_game.score = 0;
     g_game.stockCount = 0;
@@ -147,56 +47,40 @@ void gameInit(u8 drawCount) {
         g_game.tableauCount[i] = 0;
     }
 
-    // 1. Initialize exact 52 unique cards (0..51)
-    for (i = 0; i < 52; i++) {
-        deck[i] = i;
-    }
-
-    // 2. Clean 1-byte Fisher-Yates shuffle (2 passes, strictly in-place swaps)
-    for (j = 0; j < 2; j++) {
-        for (i = 51; i > 0; i--) {
-            u8 k = (u8)(rngNext() % (u16)(i + 1));
-            swapDeckBytes(deck, i, k);
+    // Generate 52 cards (mirrors Solitaire.GenerateDeck)
+    for (i = 0; i < 4; i++) {
+        for (j = 1; j <= 13; j++) {
+            deck[idx].suit = i;
+            deck[idx].value = j;
+            deck[idx].faceUp = 0;
+            idx++;
         }
     }
 
-    // 3. Easy-mode accessibility via pure in-place swaps (100% preserves 52 unique cards!)
-    for (i = 0; i < 52 && gPos < 10; i++) {
-        u8 val = (u8)(deck[i] % 13);
-        if (val == 0 || val == 1) {
-            u8 target = goodSlots[gPos];
-            u8 tVal = (u8)(deck[target] % 13);
-            if (tVal != 0 && tVal != 1) {
-                swapDeckBytes(deck, i, target);
-            }
-            gPos++;
-        }
+    // Fisher-Yates Shuffle (mirrors Solitaire.Shuffle)
+    for (i = 51; i > 0; i--) {
+        u8 k = (u8)(rngNext() % (i + 1));
+        Card tmp = deck[k];
+        deck[k] = deck[i];
+        deck[i] = tmp;
     }
 
-    // 4. Deal to 7 tableau columns (1..7 cards, top card faceUp)
+    // Deal to 7 tableau columns (1..7 cards, top card faceUp — mirrors SolitaireSort & SolitaireDeal)
     idx = 0;
     for (i = 0; i < 7; i++) {
         for (j = i; j < 7; j++) {
-            u8 id = deck[idx++];
-            u8 cnt = g_game.tableauCount[j];
-            g_game.tableau[j][cnt].suit = (u8)(id / 13);
-            g_game.tableau[j][cnt].value = (u8)((id % 13) + 1);
-            g_game.tableau[j][cnt].faceUp = (j == i) ? 1 : 0;
-            g_game.tableauCount[j] = (u8)(cnt + 1);
+            Card c = deck[idx++];
+            c.faceUp = (j == i) ? 1 : 0;
+            g_game.tableau[j][g_game.tableauCount[j]++] = c;
         }
     }
 
-    // 5. Remaining 24 cards go to Stock pile
+    // Remaining 24 cards go to Stock pile
     while (idx < 52) {
-        u8 id = deck[idx++];
-        u8 sc = g_game.stockCount;
-        g_game.stock[sc].suit = (u8)(id / 13);
-        g_game.stock[sc].value = (u8)((id % 13) + 1);
-        g_game.stock[sc].faceUp = 0;
-        g_game.stockCount = (u8)(sc + 1);
+        Card c = deck[idx++];
+        c.faceUp = 0;
+        g_game.stock[g_game.stockCount++] = c;
     }
-
-    autoCascadeToFoundation();
 
     g_game.state = STATE_PLAY;
     g_game.needsRedraw = 1;
@@ -211,28 +95,18 @@ static void dealFromStock(void) {
         count = g_game.drawCount;
         if (count > g_game.stockCount) count = g_game.stockCount;
         for (i = 0; i < count; i++) {
-            u8 sIdx = --g_game.stockCount;
-            u8 wIdx = g_game.wasteCount++;
-            g_game.waste[wIdx].suit = g_game.stock[sIdx].suit;
-            g_game.waste[wIdx].value = g_game.stock[sIdx].value;
-            g_game.waste[wIdx].faceUp = 1;
+            Card c = g_game.stock[--g_game.stockCount];
+            c.faceUp = 1;
+            g_game.waste[g_game.wasteCount++] = c;
         }
-        autoCascadeToFoundation();
         g_game.moves++;
-        if (gameCheckWin()) {
-            g_game.state = STATE_WIN;
-            soundPlay(SFX_WIN);
-        } else {
-            soundPlay(SFX_CARD);
-        }
+        soundPlay(SFX_CARD);
     } else if (g_game.wasteCount > 0) {
         // Restack waste back into stock in original order
         while (g_game.wasteCount > 0) {
-            u8 wIdx = --g_game.wasteCount;
-            u8 sIdx = g_game.stockCount++;
-            g_game.stock[sIdx].suit = g_game.waste[wIdx].suit;
-            g_game.stock[sIdx].value = g_game.waste[wIdx].value;
-            g_game.stock[sIdx].faceUp = 0;
+            Card c = g_game.waste[--g_game.wasteCount];
+            c.faceUp = 0;
+            g_game.stock[g_game.stockCount++] = c;
         }
         if (g_game.score >= 20) g_game.score -= 20;
         else g_game.score = 0;
@@ -330,7 +204,8 @@ static u8 tryMoveToTableau(u8 dstCol) {
 
     dstCount = g_game.tableauCount[dstCol];
     if (dstCount == 0) {
-        // Easy mode: allow any card or valid sub-stack to occupy an empty tableau column
+        // Only King (value == 13) can be placed on an empty tableau column (mirrors Bottom() in UserInput.cs)
+        if (src.value != 13) return 0;
     } else {
         Card dstTop = g_game.tableau[dstCol][dstCount - 1];
         if (!dstTop.faceUp) return 0;
@@ -358,10 +233,7 @@ static u8 tryMoveToTableau(u8 dstCol) {
         if (g_game.tableauCount[dstCol] + countToMove > 19) return 0;
 
         for (k = 0; k < countToMove; k++) {
-            u8 dIdx = g_game.tableauCount[dstCol]++;
-            g_game.tableau[dstCol][dIdx].suit = g_game.tableau[sc][startIdx + k].suit;
-            g_game.tableau[dstCol][dIdx].value = g_game.tableau[sc][startIdx + k].value;
-            g_game.tableau[dstCol][dIdx].faceUp = g_game.tableau[sc][startIdx + k].faceUp;
+            g_game.tableau[dstCol][g_game.tableauCount[dstCol]++] = g_game.tableau[sc][startIdx + k];
         }
         g_game.tableauCount[sc] = startIdx;
 
@@ -372,16 +244,10 @@ static u8 tryMoveToTableau(u8 dstCol) {
         }
     }
 
-    autoCascadeToFoundation();
     g_game.moves++;
     gameClearSelection();
     g_game.needsRedraw = 1;
-    if (gameCheckWin()) {
-        g_game.state = STATE_WIN;
-        soundPlay(SFX_WIN);
-    } else {
-        soundPlay(SFX_CARD);
-    }
+    soundPlay(SFX_CARD);
     return 1;
 }
 
@@ -396,28 +262,11 @@ void gameAutoMove(void) {
     soundPlay(SFX_ERROR);
 }
 
-// Check if all 4 foundations have 13 cards (total 52) and auto-restart after victory fanfare
+// Check if all 4 foundations have 13 cards (total 52 — mirrors ScoreKeeper.HasWon())
 u8 gameCheckWin(void) {
     u8 total = g_game.foundationCount[0] + g_game.foundationCount[1] +
                g_game.foundationCount[2] + g_game.foundationCount[3];
-    if (total >= 52) {
-        if (g_game.state != STATE_WIN) {
-            g_game.state = STATE_WIN;
-            g_game.needsRedraw = 1;
-            win_auto_timer = 1;
-            soundPlay(SFX_WIN);
-        } else {
-            win_auto_timer++;
-            // Auto-restart new deal after ~3 seconds (180 frames at 60Hz)
-            if (win_auto_timer >= 180) {
-                rngSeed((u16)(g_game.moves * 37u + win_auto_timer));
-                gameInit(g_game.drawCount);
-                return 0;
-            }
-        }
-        return 1;
-    }
-    return 0;
+    return (total >= 52) ? 1 : 0;
 }
 
 // Hit-test do cursor (mx, my) em pixels. Cartas = 4x5 tiles (32x40 px), colunas a cada 32 px:
@@ -429,14 +278,6 @@ u8 gameCheckWin(void) {
 //   Tableau col c: X = 16+32c .. 47+32c, Y >= 56, cada carta desce 8 px (a ultima mostra 40 px)
 void gameHandleClick(s16 mx, s16 my, u8 isDoubleClick) {
     u8 col;
-
-    // Clicking anywhere after winning immediately starts a new game
-    if (g_game.state == STATE_WIN) {
-        rngSeed((u16)(mx * 31 + my * 17 + g_game.moves));
-        soundPlay(SFX_CARD);
-        gameInit(g_game.drawCount);
-        return;
-    }
 
     // Botoes da barra superior: "NOVO" (X 176..207) e "M:1/3" (X 216..239)
     if (my < 8) {
@@ -551,16 +392,10 @@ void gameHandleClick(s16 mx, s16 my, u8 isDoubleClick) {
                     if (clickedIdx == cnt - 1) {
                         g_game.tableau[col][clickedIdx].faceUp = 1;
                         g_game.score += 5;
-                        autoCascadeToFoundation();
                         g_game.moves++;
                         gameClearSelection();
                         g_game.needsRedraw = 1;
-                        if (gameCheckWin()) {
-                            g_game.state = STATE_WIN;
-                            soundPlay(SFX_WIN);
-                        } else {
-                            soundPlay(SFX_CARD);
-                        }
+                        soundPlay(SFX_CARD);
                     } else {
                         soundPlay(SFX_ERROR);
                     }
@@ -598,4 +433,95 @@ void gameHandleClick(s16 mx, s16 my, u8 isDoubleClick) {
 
     // Clicking empty green felt clears selection
     gameClearSelection();
+}
+
+// ---------------------------------------------------------------------------
+// Arrastar e soltar
+// ---------------------------------------------------------------------------
+
+// Diz se ha uma carta que pode ser pegada em (mx, my), sem alterar o estado do jogo.
+// Devolve a zona/coluna/indice da carta, o canto superior esquerdo (ox, oy) em pixels
+// e quantas cartas vao juntas (n): uma sequencia inteira no tableau, 1 nos demais casos.
+u8 gamePickAt(s16 mx, s16 my, u8 *zone, u8 *col, u8 *index, s16 *ox, s16 *oy, u8 *n) {
+    u8 c, f;
+
+    if (my >= 8 && my <= 47) {
+        if (mx >= 48 && mx <= 111) {
+            u8 cnt = g_game.wasteCount;
+            u8 show;
+            s16 x0;
+            if (cnt == 0) return 0;
+            show = (g_game.drawCount == MODE_DRAW_3) ? 3 : 1;
+            if (show > cnt) show = cnt;
+            x0 = 48 + (s16)(show - 1) * 16;
+            if (mx < x0 || mx > x0 + 31) return 0;
+            *zone = ZONE_WASTE; *col = 0; *index = cnt - 1;
+            *ox = x0; *oy = 8; *n = 1;
+            return 1;
+        }
+        for (f = 0; f < 4; f++) {
+            s16 fx0 = 112 + (s16)f * 32;
+            if (mx >= fx0 && mx <= fx0 + 31) {
+                if (g_game.foundationCount[f] == 0) return 0;
+                *zone = ZONE_FOUNDATION; *col = f; *index = g_game.foundationCount[f] - 1;
+                *ox = fx0; *oy = 8; *n = 1;
+                return 1;
+            }
+        }
+        return 0;
+    }
+
+    if (my >= 56) {
+        for (c = 0; c < 7; c++) {
+            s16 tx0 = 16 + (s16)c * 32;
+            if (mx >= tx0 && mx <= tx0 + 31) {
+                u8 cnt = g_game.tableauCount[c];
+                s16 relY = my - 56;
+                u8 idx;
+                if (cnt == 0) return 0;
+                if (relY < 0 || relY > (s16)(cnt - 1) * 8 + 40) return 0;
+                idx = (u8)(relY / 8);
+                if (idx >= cnt) idx = cnt - 1;
+                if (!g_game.tableau[c][idx].faceUp) return 0;
+                *zone = ZONE_TABLEAU; *col = c; *index = idx;
+                *ox = tx0; *oy = 56 + (s16)idx * 8; *n = cnt - idx;
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+void gameSelectCard(u8 zone, u8 col, u8 index) {
+    g_game.sel.active = 1;
+    g_game.sel.zone = zone;
+    g_game.sel.col = col;
+    g_game.sel.index = index;
+}
+
+// Solta a selecao atual no destino sob o CENTRO da carta arrastada (cx, cy).
+// Sempre limpa a selecao. Devolve 1 se a jogada foi feita.
+u8 gameDropAt(s16 cx, s16 cy) {
+    u8 moved = 0, target = 0, c;
+
+    if (cy < 52) {
+        if (cx >= 112 && cx < 240) {
+            c = (u8)((cx - 112) / 32);
+            target = 1;
+            if (g_game.sel.zone == ZONE_FOUNDATION && g_game.sel.col == c) target = 0;
+            moved = tryMoveToFoundation(c);
+        }
+    } else if (cx >= 16 && cx < 240) {
+        c = (u8)((cx - 16) / 32);
+        target = 1;
+        if (g_game.sel.zone == ZONE_TABLEAU && g_game.sel.col == c) target = 0;
+        moved = tryMoveToTableau(c);
+    }
+
+    if (!moved) {
+        if (target) soundPlay(SFX_ERROR);
+        gameClearSelection();
+    }
+    g_game.needsRedraw = 1;
+    return moved;
 }

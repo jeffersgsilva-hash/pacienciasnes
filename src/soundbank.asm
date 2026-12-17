@@ -22,8 +22,4 @@ sfx_win_brr:
 .incbin "sfx/sfx_win.brr"
 sfx_win_brr_end:
 
-sfx_bgm_brr:
-.incbin "sfx/sfx_bgm.brr"
-sfx_bgm_brr_end:
-
 .ends

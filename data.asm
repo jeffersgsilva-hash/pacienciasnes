@@ -19,19 +19,3 @@ sprites_pal:
 sprites_pal_end:
 
 .ends
-
-.section ".rodata2" superfree
-
-splash_til:
-.incbin "gfx/splash.pic"
-splash_til_end:
-
-splash_pal:
-.incbin "gfx/splash.pal"
-splash_pal_end:
-
-splash_map:
-.incbin "gfx/splash.map"
-splash_map_end:
-
-.ends

@@ -30,10 +30,9 @@ typedef struct {
 #define MODE_DRAW_3 3
 
 // Game state
-#define STATE_TITLE  0
-#define STATE_PLAY   1
-#define STATE_WIN    2
-#define STATE_SPLASH 3
+#define STATE_TITLE 0
+#define STATE_PLAY  1
+#define STATE_WIN   2
 
 typedef struct {
     u8 state;
@@ -65,5 +64,10 @@ void gameHandleClick(s16 mx, s16 my, u8 isDoubleClick);
 void gameClearSelection(void);
 void gameAutoMove(void);
 u8 gameCheckWin(void);
+
+// Arrastar e soltar
+u8 gamePickAt(s16 mx, s16 my, u8 *zone, u8 *col, u8 *index, s16 *ox, s16 *oy, u8 *n);
+void gameSelectCard(u8 zone, u8 col, u8 index);
+u8 gameDropAt(s16 cx, s16 cy);
 
 #endif

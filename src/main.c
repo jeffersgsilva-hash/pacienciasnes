@@ -9,24 +9,30 @@ extern char tileset_pal, tileset_pal_end;
 extern char sprites_til, sprites_til_end;
 extern char sprites_pal, sprites_pal_end;
 
-extern char splash_til, splash_til_end;
-extern char splash_pal, splash_pal_end;
-extern char splash_map, splash_map_end;
-
 // VRAM (em words): tiles do BG1 em $0000, tiles dos sprites em $4000, tilemap do BG1 em $7000
 #define VRAM_BG_TILES  0x0000
 #define VRAM_OBJ_TILES 0x4000
 #define VRAM_BG_MAP    0x7000
+#define VRAM_DRAG_MAP  0x7400   // BG2: camada das cartas arrastadas (rola pixel a pixel)
 
 #define DBG_ROW 27      // ultima linha visivel (224 px = 28 linhas de tiles)
 
 // Tilemap 32x32 em WRAM (copiado por DMA para a VRAM durante o VBlank)
 static u16 bg_map[1024];
 static u16 frame_counter = 0;
-static u16 splash_timer = 0;
 static u8 title_mouse_state = 0xFF;
-static u8 title_selected_mode = MODE_DRAW_1;
 static u8 dbg_dirty = 0;
+
+// Estado do arrastar e soltar
+static u16 drag_map[1024];          // tilemap do BG2 (cartas arrastadas)
+static u8 drag_pending = 0;         // botao apertado sobre uma carta, ainda sem mover
+static u8 dragging = 0;
+static u8 drag_dbl = 0;
+static u8 drag_dirty = 0;           // BG2 precisa ser (re)enviado/ligado/desligado no VBlank
+static s16 press_x, press_y;        // onde o botao foi apertado
+static s16 grab_x, grab_y;          // distancia do cursor ao canto da carta
+static s16 d_ox, d_oy;
+static u8 d_zone, d_col, d_idx, d_n;
 
 static void setTile(u8 tx, u8 ty, u16 tileIdx) {
     if (tx < 32 && ty < 32) {
@@ -78,15 +84,20 @@ static void fillTable(void) {
     }
 }
 
-// Desenha um bloco de 4x5 tiles (carta, verso ou espaco vazio)
-static void drawCardMap(u8 tx, u8 ty, const u16 *map, u8 pal) {
+// Desenha um bloco de 4x5 tiles (carta, verso ou espaco vazio) em um tilemap qualquer
+static void drawCardMapTo(u16 *dst, u8 tx, u8 ty, const u16 *map, u16 palBits) {
     u8 r, c;
-    u16 palBits = (u16)pal << 10;
     for (r = 0; r < CARD_TH; r++) {
         for (c = 0; c < CARD_TW; c++) {
-            setTile((u8)(tx + c), (u8)(ty + r), map[r * CARD_TW + c] | palBits);
+            if ((u8)(tx + c) < 32 && (u8)(ty + r) < 32) {
+                dst[(u16)(ty + r) * 32 + tx + c] = map[r * CARD_TW + c] | palBits;
+            }
         }
     }
+}
+
+static void drawCardMap(u8 tx, u8 ty, const u16 *map, u8 pal) {
+    drawCardMapTo(bg_map, tx, ty, map, (u16)pal << 10);
 }
 
 static void drawCardFront(u8 tx, u8 ty, Card card, u8 selected) {
@@ -100,35 +111,6 @@ static void drawCardBack(u8 tx, u8 ty) {
 
 static void drawEmptySlot(u8 tx, u8 ty) {
     drawCardMap(tx, ty, &slot_map[0], 0);
-}
-
-// Carrega o tileset principal do jogo + paletas na VRAM (usado ao sair da Splash Screen)
-static void loadGameGraphics(void) {
-    u8 i;
-    setScreenOff();
-    bgInitTileSet(0, &tileset_til, &tileset_pal, 0,
-                  (&tileset_til_end - &tileset_til),
-                  (&tileset_pal_end - &tileset_pal),
-                  BG_16COLORS, VRAM_BG_TILES);
-    for (i = 0; i < 16; i++) {
-        setPaletteColor(16 + i, pal_selected[i]);
-    }
-    bgSetMapPtr(0, VRAM_BG_MAP, SC_32x32);
-    setScreenOn();
-    setFadeEffect(FADE_IN);
-}
-
-// Carrega a arte de apresentacao (Ferry Boat F/B Sao Miguel) na VRAM
-static void loadSplashGraphics(void) {
-    setScreenOff();
-    bgInitTileSet(0, &splash_til, &splash_pal, 0,
-                  (&splash_til_end - &splash_til),
-                  (&splash_pal_end - &splash_pal),
-                  BG_16COLORS, VRAM_BG_TILES);
-    bgInitMapSet(0, &splash_map, (&splash_map_end - &splash_map),
-                 SC_32x32, VRAM_BG_MAP);
-    setScreenOn();
-    setFadeEffect(FADE_IN);
 }
 
 // Linha de diagnostico (so na tela inicial): prova que o loop principal roda e mostra o mouse
@@ -153,7 +135,10 @@ static void drawDebugRow(void) {
 static void renderBoard(void) {
     u16 i;
     u8 col, row;
-    u8 sel = g_game.sel.active;
+    u8 sel = (g_game.sel.active && !dragging) ? 1 : 0;
+    u8 wcnt = g_game.wasteCount;
+
+    if (dragging && d_zone == ZONE_WASTE) wcnt--;
 
     fillTable();
 
@@ -170,13 +155,13 @@ static void renderBoard(void) {
     else                       drawEmptySlot(2, 1);
 
     // Descarte (colunas 1..2): em modo 3 cartas mostra ate 3 em leque
-    if (g_game.wasteCount == 0) {
+    if (wcnt == 0) {
         drawEmptySlot(6, 1);
     } else {
         u8 showCount = (g_game.drawCount == MODE_DRAW_3) ? 3 : 1;
         u8 startIdx;
-        if (showCount > g_game.wasteCount) showCount = g_game.wasteCount;
-        startIdx = g_game.wasteCount - showCount;
+        if (showCount > wcnt) showCount = wcnt;
+        startIdx = wcnt - showCount;
         for (i = 0; i < showCount; i++) {
             u8 top = (i == (u16)(showCount - 1)) ? 1 : 0;
             drawCardFront((u8)(6 + i * 2), 1, g_game.waste[startIdx + i],
@@ -188,6 +173,7 @@ static void renderBoard(void) {
     for (col = 0; col < 4; col++) {
         u8 tx = (u8)(14 + col * 4);
         u8 cnt = g_game.foundationCount[col];
+        if (dragging && d_zone == ZONE_FOUNDATION && d_col == col) cnt--;
         if (cnt == 0) {
             drawEmptySlot(tx, 1);
         } else {
@@ -200,6 +186,7 @@ static void renderBoard(void) {
     for (col = 0; col < 7; col++) {
         u8 tx = (u8)(2 + col * 4);
         u8 cnt = g_game.tableauCount[col];
+        if (dragging && d_zone == ZONE_TABLEAU && d_col == col) cnt = d_idx;
         if (cnt == 0) {
             drawEmptySlot(tx, 7);
         } else {
@@ -221,60 +208,77 @@ static void renderBoard(void) {
     if (g_game.state == STATE_WIN) {
         for (i = 11 * 32; i < 17 * 32; i++) bg_map[i] = 0;
         drawTextCenter(12, "PARABENS! VOCE VENCEU!");
-        drawTextCenter(14, "NOVA PARTIDA EM INSTANTES...");
+        drawTextCenter(14, "CLIQUE PARA JOGAR DE NOVO");
     }
 }
 
-// Tela inicial estilo SNES (com animacao sutil nas cartas e texto piscando)
+// Tela inicial
 static void renderTitleScreen(void) {
     Card c1 = {3, 1, 1};   // As de Espadas
     Card c2 = {2, 13, 1};  // Rei de Copas
     Card c3 = {1, 12, 1};  // Dama de Ouros
     Card c4 = {0, 11, 1};  // Valete de Paus
-    u8 phase = (u8)((frame_counter >> 4) & 3);
 
     fillTable();
+    drawCardFront(6,  2, c1, 0);
+    drawCardFront(11, 2, c2, 0);
+    drawCardFront(16, 2, c3, 0);
+    drawCardFront(21, 2, c4, 0);
 
-    // Cartas no topo com destaque alternado tipo abertura classica
-    drawCardFront(6,  2, c1, (phase == 0) ? 1 : 0);
-    drawCardFront(11, 2, c2, (phase == 1) ? 1 : 0);
-    drawCardFront(16, 2, c3, (phase == 2) ? 1 : 0);
-    drawCardFront(21, 2, c4, (phase == 3) ? 1 : 0);
+    drawTextCenter(8,  "PACIENCIA SNES");
+    drawTextCenter(10, "EDICAO MARIO PAINT MOUSE");
 
-    drawTextCenter(8,  "*** PACIENCIA SNES ***");
-    drawTextCenter(10, "EDICAO ESPECIAL 16-BIT");
+    drawTextCenter(13, "MODO INICIANTE - 1 CARTA");
+    drawTextCenter(16, "MODO CLASSICO - 3 CARTAS");
 
-    // Seletor de modo com seta indicando a opcao atual
-    if (title_selected_mode == MODE_DRAW_1) {
-        drawTextCenter(13, "> MODO FACIL - 1 CARTA <");
-        drawTextCenter(15, "  MODO CLASSICO - 3 CARTAS");
-    } else {
-        drawTextCenter(13, "  MODO FACIL - 1 CARTA");
-        drawTextCenter(15, "> MODO CLASSICO - 3 CARTAS <");
-    }
-
-    // Texto piscando estilo Zelda / Super Mario World
-    if ((frame_counter & 0x20) == 0) {
-        drawTextCenter(18, "PRESSIONE START OU CLIQUE");
-    }
-
+    drawTextCenter(19, "START: INICIAR 1 CARTA");
     drawTextCenter(21, g_mouse.connected ? "SNES MOUSE DETECTADO!" : "USE MOUSE OU CONTROLE P1");
     drawTextCenter(23, "BOTAO DIR: VELOCIDADE MOUSE");
 
     drawDebugRow();
 }
 
-// Cursor: sprite 0 (16x16) = mao do Mario Paint (oculto durante a Splash Screen)
+// Monta o tilemap do BG2 com as cartas que estao sendo arrastadas (origem do mapa = canto da carta)
+static void buildDragMap(void) {
+    u8 k;
+    u16 i;
+    for (i = 0; i < 1024; i++) drag_map[i] = 0;
+    for (k = 0; k < d_n; k++) {
+        Card c;
+        u8 idx;
+        if (d_zone == ZONE_WASTE)           c = g_game.waste[g_game.wasteCount - 1];
+        else if (d_zone == ZONE_FOUNDATION) c = g_game.foundation[d_col][g_game.foundationCount[d_col] - 1];
+        else                                c = g_game.tableau[d_col][d_idx + k];
+        idx = (u8)(c.suit * 13 + (c.value - 1));
+        // paleta 1 (amarelada) + bit de prioridade (0x2000): fica por cima do BG1
+        drawCardMapTo(drag_map, 0, k, &card_map[idx][0], (u16)(PAL_SELECTED << 10) | 0x2000);
+    }
+}
+
+static void startDrag(void) {
+    gameSelectCard(d_zone, d_col, d_idx);
+    grab_x = press_x - d_ox;
+    grab_y = press_y - d_oy;
+    dragging = 1;
+    drag_pending = 0;
+    buildDragMap();
+    drag_dirty = 1;
+    g_game.needsRedraw = 1;        // redesenha o tabuleiro sem as cartas pegas
+}
+
+static void cancelDrag(void) {
+    if (dragging) {
+        dragging = 0;
+        drag_dirty = 1;
+    }
+    drag_pending = 0;
+}
+
+// Cursor: sprite 0 (16x16) = mao do Mario Paint (tile 0 = aberta, tile 2 = fechada)
 static void updateSprites(void) {
     s16 cx = g_mouse.x - 4;
     s16 cy = g_mouse.y - 1;
     u8 handTile;
-
-    if (g_game.state == STATE_SPLASH) {
-        oamSetEx(0, OBJ_SMALL, OBJ_HIDE);
-        return;
-    }
-
     if (cx < 0) cx = 0;
     if (cy < 0) cy = 0;
 
@@ -284,28 +288,42 @@ static void updateSprites(void) {
 }
 
 int main(void) {
+    u8 i;
+
     consoleInit();
     soundInit();
 
-    // Sprites (carregados uma unica vez na VRAM $4000)
+    // BG1: tiles 4bpp + paleta 0
+    bgInitTileSet(0, &tileset_til, &tileset_pal, 0,
+                  (&tileset_til_end - &tileset_til),
+                  (&tileset_pal_end - &tileset_pal),
+                  BG_16COLORS, VRAM_BG_TILES);
+
+    // Paleta 1 (CGRAM 16..31): igual a 0, mas com o branco das cartas amarelado (carta selecionada)
+    for (i = 0; i < 16; i++) {
+        setPaletteColor(16 + i, pal_selected[i]);
+    }
+
+    // Sprites
     oamInitGfxSet(&sprites_til, (&sprites_til_end - &sprites_til),
                   &sprites_pal, (&sprites_pal_end - &sprites_pal),
                   0, VRAM_OBJ_TILES, OBJ_SIZE16_L32);
 
+    bgSetMapPtr(0, VRAM_BG_MAP, SC_32x32);
+    bgSetGfxPtr(1, VRAM_BG_TILES);
+    bgSetMapPtr(1, VRAM_DRAG_MAP, SC_32x32);
     setMode(BG_MODE1, 0);
     bgSetEnable(0);
     bgSetDisable(1);
     bgSetDisable(2);
 
     pmInit();
+    g_game.state = STATE_TITLE;
+    g_game.needsRedraw = 1;
 
-    // Inicia na Splash Screen com a arte pixelada do Ferry Boat
-    g_game.state = STATE_SPLASH;
-    splash_timer = 0;
-    loadSplashGraphics();
+    setScreenOn();
 
     while (1) {
-        u16 padTrig = padsDown(0) | padsDown(1);
         frame_counter++;
         pmUpdate();
 
@@ -315,99 +333,105 @@ int main(void) {
             soundPlay(SFX_CLICK);
         }
 
-        if (g_game.state == STATE_SPLASH) {
-            splash_timer++;
-            // Sai da Splash Screen apos ~3.5 segundos (210 frames) ou ao apertar Start/A/Clique
-            if (splash_timer >= 210 || (padTrig & (KEY_START | KEY_A)) || g_mouse.left_pressed) {
-                setFadeEffect(FADE_OUT);
-                soundPlay(SFX_CLICK);
-                loadGameGraphics();
-                g_game.state = STATE_TITLE;
-                g_game.needsRedraw = 1;
-                soundBgmStart();
-            }
-        } else if (g_game.state == STATE_TITLE) {
+        if (g_game.state == STATE_TITLE) {
             if (g_mouse.connected != title_mouse_state) {
                 title_mouse_state = g_mouse.connected;
                 g_game.needsRedraw = 1;
             }
-
-            // Direcional cima/baixo alterna entre 1 Carta e 3 Cartas no controle
-            if (padTrig & (KEY_UP | KEY_DOWN | KEY_SELECT)) {
-                title_selected_mode = (title_selected_mode == MODE_DRAW_1) ? MODE_DRAW_3 : MODE_DRAW_1;
-                soundPlay(SFX_CLICK);
-                g_game.needsRedraw = 1;
-            }
-
-            // Animacao das cartas e texto piscando a cada 16 frames
-            if ((frame_counter & 0x0F) == 0) {
-                g_game.needsRedraw = 1;
-            }
-
-            if (padTrig & (KEY_START | KEY_A)) {
-                setFadeEffect(FADE_OUT);
+            if ((padsDown(0) | padsDown(1)) & KEY_START) {
                 rngSeed((u16)(frame_counter ^ 0x5A5A));
                 soundPlay(SFX_CARD);
-                gameInit(title_selected_mode);
-                setFadeEffect(FADE_IN);
+                gameInit(MODE_DRAW_1);
             } else if (g_mouse.left_pressed) {
                 rngSeed((u16)(frame_counter ^ (g_mouse.x << 8) ^ g_mouse.y));
                 soundPlay(SFX_CARD);
-                if (g_mouse.y >= 116 && g_mouse.y <= 132) {
-                    setFadeEffect(FADE_OUT);
+                if (g_mouse.y >= 120 && g_mouse.y <= 143) {
                     gameInit(MODE_DRAW_3);   // Modo Classico (3 cartas)
-                    setFadeEffect(FADE_IN);
                 } else {
-                    setFadeEffect(FADE_OUT);
-                    gameInit(MODE_DRAW_1);   // Modo Facil (1 carta)
-                    setFadeEffect(FADE_IN);
+                    gameInit(MODE_DRAW_1);   // Modo Iniciante (1 carta)
                 }
             } else if ((frame_counter & 3) == 0) {
                 dbg_dirty = 1;               // atualiza a linha de diagnostico
             }
         } else if (g_game.state == STATE_PLAY) {
             if (g_mouse.left_pressed) {
-                gameHandleClick(g_mouse.x, g_mouse.y, g_mouse.double_clicked);
-                g_game.needsRedraw = 1;   // selecao tambem e desenhada no tilemap
+                if (gamePickAt(g_mouse.x, g_mouse.y, &d_zone, &d_col, &d_idx, &d_ox, &d_oy, &d_n)) {
+                    // Carta pegavel: espera para ver se vira clique ou arrasto
+                    drag_pending = 1;
+                    drag_dbl = g_mouse.double_clicked;
+                    press_x = g_mouse.x;
+                    press_y = g_mouse.y;
+                } else {
+                    gameHandleClick(g_mouse.x, g_mouse.y, g_mouse.double_clicked);
+                    g_game.needsRedraw = 1;
+                }
             }
-            // Garante checagem continua de vitoria
-            gameCheckWin();
+
+            if (drag_pending && g_mouse.left_held) {
+                s16 mdx = g_mouse.x - press_x;
+                s16 mdy = g_mouse.y - press_y;
+                if (mdx < 0) mdx = -mdx;
+                if (mdy < 0) mdy = -mdy;
+                if (mdx >= 4 || mdy >= 4) startDrag();
+            }
+
+            if (g_mouse.left_released || (!g_mouse.left_held && (drag_pending || dragging))) {
+                if (dragging) {
+                    // Solta no destino sob o centro da carta arrastada
+                    gameDropAt(g_mouse.x - grab_x + 16, g_mouse.y - grab_y + 20);
+                    dragging = 0;
+                    drag_dirty = 1;
+                } else if (drag_pending) {
+                    // Nao arrastou: era um clique normal (selecionar / mover / clique duplo)
+                    gameHandleClick(press_x, press_y, drag_dbl);
+                    g_game.needsRedraw = 1;
+                }
+                drag_pending = 0;
+            }
         } else if (g_game.state == STATE_WIN) {
-            soundBgmStop();
-            // Conta o timer de auto-reinicio e aceita clique para reiniciar na hora
-            if (g_mouse.left_pressed || (padTrig & (KEY_START | KEY_A))) {
+            if (g_mouse.left_pressed) {
                 soundPlay(SFX_CARD);
                 gameInit(g_game.drawCount);
-            } else {
-                gameCheckWin();
             }
         }
+
+        if (g_game.state != STATE_PLAY) cancelDrag();
 
         updateSprites();
         soundUpdate();
 
-        // Renderiza o tilemap ANTES do VBlank (nao renderiza na Splash, que usa splash_map fixo)
-        if (g_game.state != STATE_SPLASH) {
-            if (g_game.needsRedraw) {
-                if (g_game.state == STATE_TITLE) renderTitleScreen();
-                else                             renderBoard();
-                dbg_dirty = 0;
-            } else if (dbg_dirty && g_game.state == STATE_TITLE) {
-                drawDebugRow();
-            }
+        // Renderiza o tilemap ANTES do VBlank (e lento demais para caber dentro dele)
+        if (g_game.needsRedraw) {
+            if (g_game.state == STATE_TITLE) renderTitleScreen();
+            else                             renderBoard();
+            dbg_dirty = 0;
+        } else if (dbg_dirty) {
+            drawDebugRow();
         }
 
         WaitForVBlank();
 
         // DMA no inicio do VBlank
-        if (g_game.state != STATE_SPLASH) {
-            if (g_game.needsRedraw) {
-                dmaCopyVram((u8*)bg_map, VRAM_BG_MAP, sizeof(bg_map));
-                g_game.needsRedraw = 0;
-            } else if (dbg_dirty && g_game.state == STATE_TITLE) {
-                dmaCopyVram((u8*)&bg_map[DBG_ROW * 32], VRAM_BG_MAP + DBG_ROW * 32, 64);
-                dbg_dirty = 0;
+        if (g_game.needsRedraw) {
+            dmaCopyVram((u8*)bg_map, VRAM_BG_MAP, sizeof(bg_map));
+            g_game.needsRedraw = 0;
+        } else if (dbg_dirty) {
+            dmaCopyVram((u8*)&bg_map[DBG_ROW * 32], VRAM_BG_MAP + DBG_ROW * 32, 64);
+            dbg_dirty = 0;
+        }
+
+        // Camada de arrasto (BG2): envia o mapa, liga/desliga e posiciona (tudo dentro do VBlank)
+        if (drag_dirty) {
+            if (dragging) {
+                dmaCopyVram((u8*)drag_map, VRAM_DRAG_MAP, 18 * 64);
+                bgSetEnable(1);
+            } else {
+                bgSetDisable(1);
             }
+            drag_dirty = 0;
+        }
+        if (dragging) {
+            bgSetScroll(1, (u16)(-(g_mouse.x - grab_x)) & 0xFF, (u16)(-(g_mouse.y - grab_y)) & 0xFF);
         }
     }
 
