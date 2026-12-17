@@ -62,10 +62,21 @@ def inside(suit,u,v):
         return v>=.5 and abs(u-.5)<=.03+(v-.5)*.34
     return False
 
+# Paus desenhado a mao (o procedural ficava parecendo uma seta com circulo)
+CLUB={
+ 7:['..###..','..###..','.#####.','#######','#######','...#...','..###..'],
+ 11:['....###....','...#####...','...#####...','...#####...','.#########.','###########',
+     '###########','###########','.###.#.###.','....###....','...#####...'],
+}
+
 _cache={}
 def suit_mask(suit,n,flip=False):
     key=(suit,n,flip)
     if key in _cache: return _cache[key]
+    if suit==0 and n in CLUB:
+        m=list(reversed(CLUB[n])) if flip else CLUB[n]
+        _cache[key]=m
+        return m
     S=8; m=[]
     for py in range(n):
         row=''
