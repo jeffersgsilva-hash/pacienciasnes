@@ -36,6 +36,19 @@ static s16 grab_x, grab_y;          // distancia do cursor ao canto da carta
 static s16 d_ox, d_oy;
 static u8 d_zone, d_col, d_idx, d_n;
 
+// Escreve n cores seguidas na CGRAM (setPaletteColor da lib e uma macro de 3 comandos:
+// dentro de um "for" sem chaves so o primeiro comando repetia, por isso a paleta ficava preta)
+static void loadPal(u8 first, const u16 *src, u8 n) {
+    u8 k;
+    REG_CGADD = first;
+    for (k = 0; k < n; k++) {
+        *CGRAM_PALETTE = (u8)(src[k] & 0xFF);
+        *CGRAM_PALETTE = (u8)(src[k] >> 8);
+    }
+}
+
+static u16 tmp_pal[8];
+
 static void setTile(u8 tx, u8 ty, u16 tileIdx) {
     if (tx < 32 && ty < 32) {
         bg_map[(u16)ty * 32 + tx] = tileIdx;
@@ -648,11 +661,10 @@ int main(void) {
                   BG_16COLORS, VRAM_BG_TILES);
 
     // Paleta 1 (CGRAM 16..31): logotipo (menu) ou cartas selecionadas (jogo)
-    for (i = 0; i < 16; i++) setPaletteColor(16 + i, pal_title[i]);
+    loadPal(16, pal_title, 16);
     // Paletas 2..7: versos das cartas em 6 cores
     for (i = 0; i < NUM_BACKS; i++) {
-        u8 k;
-        for (k = 0; k < 16; k++) setPaletteColor((u8)((PAL_BACK0 + i) * 16 + k), pal_back[i][k]);
+        loadPal((u8)((PAL_BACK0 + i) * 16), pal_back[i], 16);
     }
 
     // Sprites
@@ -798,16 +810,18 @@ int main(void) {
         // Paleta 1 (logotipo <-> cartas selecionadas) e brilho dourado do logotipo
         if (pal_req) {
             const u16 *src = (pal_req == 1) ? pal_title : pal_selected;
-            for (i = 0; i < 16; i++) setPaletteColor(16 + i, src[i]);
+            loadPal(16, src, 16);
             pal_req = 0;
         } else if (bg2_mode == BG2_TITLE) {
             if (flash_t) {
-                for (i = 0; i < 8; i++) setPaletteColor(19 + i, 0x7FFF);
+                for (i = 0; i < 8; i++) tmp_pal[i] = 0x7FFF;
+                loadPal(19, tmp_pal, 8);
                 flash_t--;
                 if (flash_t == 0) pal_req = 1;
             } else if ((frame_counter % 5) == 0) {
                 shimmer++;
-                for (i = 0; i < 8; i++) setPaletteColor(19 + i, pal_title[3 + ((i + shimmer) & 7)]);
+                for (i = 0; i < 8; i++) tmp_pal[i] = pal_title[3 + ((i + shimmer) & 7)];
+                loadPal(19, tmp_pal, 8);
             }
         }
 
