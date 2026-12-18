@@ -34,6 +34,9 @@ void soundPlay(u8 sfxId) {
     spcPlaySound(sfxId);
 }
 
+void soundSetEnabled(u8 on) { sound_enabled = on ? 1 : 0; }
+u8 soundGetEnabled(void) { return sound_enabled; }
+
 void soundUpdate(void) {
     // Must be called once per frame to keep SPC700 FIFO synchronized
     spcProcess();

@@ -187,8 +187,7 @@ static u8 tryMoveToFoundation(u8 f) {
     g_game.needsRedraw = 1;
 
     if (gameCheckWin()) {
-        g_game.state = STATE_WIN;
-        soundPlay(SFX_WIN);
+        g_game.state = STATE_WIN;   // a fanfarra e tocada pelo laco principal (main.c)
     } else {
         soundPlay(SFX_STACK);
     }
@@ -204,7 +203,8 @@ static u8 tryMoveToTableau(u8 dstCol) {
 
     dstCount = g_game.tableauCount[dstCol];
     if (dstCount == 0) {
-        // Only King (value == 13) can be placed on an empty tableau column (mirrors Bottom() in UserInput.cs)
+        // Coluna vazia: no modo Classico (3 cartas) so Rei (value == 13), como no original (Bottom() em UserInput.cs).
+        // No modo Iniciante (1 carta) qualquer carta ou sequencia pode ir para o espaco vazio.
         if (src.value != 13) return 0;
     } else {
         Card dstTop = g_game.tableau[dstCol][dstCount - 1];

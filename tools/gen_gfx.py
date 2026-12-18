@@ -179,6 +179,87 @@ def slot_card():
     for (x,y) in ((1,0),(31,0),(1,39),(31,39)): cv.put(x,y,G)
     return cv
 
+
+# ---- cores do verso das cartas (indices 6 e 7 da paleta) ----------------------
+BACKS = [('AZUL',(28,79,163),(74,134,232)),
+         ('VERMELHO',(170,28,40),(236,96,104)),
+         ('VERDE',(18,112,70),(92,196,128)),
+         ('ROXO',(96,42,142),(172,112,216)),
+         ('PRETO',(34,34,44),(104,104,126)),
+         ('LARANJA',(196,84,10),(250,162,64))]
+
+# ---- marcador do menu (esfera dourada, 2 quadros) ----------------------------
+ORB = [['..BBBB..','.BYYYYB.','BYWWYYYB','BYWYYYDB','BYYYYYDB','BYYYYDDB','.BDDDDB.','..BBBB..'],
+       ['..BBBB..','.BDDDDB.','BDYYDDDB','BDYDDDDB','BDDDDDDB','BDDDDDDB','.BDDDDB.','..BBBB..']]
+ORBC = {'.':0,'B':BK,'Y':GD,'W':WH,'D':DG}
+def orb_tile(rows):
+    return tuple(ORBC[rows[y][x]] for y in range(8) for x in range(8))
+
+# ---- logotipo PACIENCIA: letras 24x32 (3x4 tiles) com degrade dourado diagonal ----
+TITLE_WORD = 'PACIENCIA'
+TITLE_PAL = [(0,0,0),(48,22,0),(18,8,0),
+             (160,105,0),(200,140,5),(235,180,20),(255,215,70),(255,242,160),(255,215,70),(235,180,20),(200,140,5),
+             (255,250,215),(0,0,0),(0,0,0),(0,0,0),(0,0,0)]
+CW,CH = 24,32
+def title_masks():
+    from PIL import ImageFont, ImageDraw
+    fp = None
+    for c in ('/usr/share/fonts/truetype/dejavu/DejaVuSerifCondensed-Bold.ttf',
+              '/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf'):
+        if os.path.exists(c): fp = c; break
+    if fp is None: sys.exit('fonte serifada nao encontrada')
+    f = ImageFont.truetype(fp, 240)
+    capH = -f.getbbox('E', anchor='ls')[1]
+    letters = sorted(set(TITLE_WORD))
+    widest = max(f.getbbox(ch, anchor='ls')[2]-f.getbbox(ch, anchor='ls')[0] for ch in letters)
+    GH, GW = 25.0, 19.0                         # altura e largura maxima do glifo (px)
+    sy = GH/capH
+    sx = min(sy*1.0, GW/widest)
+    out = {}
+    for ch in letters:
+        big = Image.new('L', (400, 400), 0)
+        d = ImageDraw.Draw(big)
+        l,t,r,b = f.getbbox(ch, anchor='ls')
+        d.text((200-(l+r)/2, 300), ch, font=f, fill=255, anchor='ls')
+        w2, h2 = int(round(400*sx)), int(round(400*sy))
+        sm = big.resize((w2, h2), Image.LANCZOS)
+        # baseline do glifo em y = 300*sy ; alinha a linha de base em y=27 da celula
+        base = 300*sy
+        ox = CW//2 - w2//2 - 1
+        oy = int(round(27 - base))
+        m = [[False]*CW for _ in range(CH)]
+        px = sm.load()
+        for y in range(h2):
+            for x in range(w2):
+                if px[x,y] >= 128:
+                    X, Y = x+ox, y+oy
+                    if 0 <= X < CW and 0 <= Y < CH: m[Y][X] = True
+        out[ch] = m
+    return out
+
+def title_cell(m, xw):
+    def get(a,x,y): return 0 <= x < CW and 0 <= y < CH and a[y][x]
+    ink = [[get(m,x,y) for x in range(CW)] for y in range(CH)]
+    ol  = [[(not ink[y][x]) and any(get(m,x+dx,y+dy) for dx in (-1,0,1) for dy in (-1,0,1)) for x in range(CW)] for y in range(CH)]
+    cell = [[0]*CW for _ in range(CH)]
+    for y in range(CH):
+        for x in range(CW):
+            if get(ink,x-2,y-2) or get(ol,x-2,y-2): cell[y][x] = 2
+    for y in range(CH):
+        for x in range(CW):
+            if ol[y][x]: cell[y][x] = 1
+            elif ink[y][x]:
+                cell[y][x] = 3 + ((xw+x) + 2*y)//8 % 8
+                if (not get(ink,x,y-1)) or (not get(ink,x-1,y)): cell[y][x] = 11
+    return cell
+
+def cell_tiles(cell):
+    out = []
+    for ty in range(CH//8):
+        for tx in range(CW//8):
+            out.append(tuple(cell[ty*8+y][tx*8+x] for y in range(8) for x in range(8)))
+    return out
+
 # ---- montagem do tileset ------------------------------------------------
 def tiles_of(cv):
     out=[]
@@ -208,6 +289,12 @@ def main():
             maps[s*13+r]=[add(t) for t in tiles_of(face_card(rank,s))]
     back=[add(t) for t in tiles_of(back_card())]
     slot=[add(t) for t in tiles_of(slot_card())]
+    MARK=len(tiles)
+    for r in ORB: tiles.append(orb_tile(r))
+    masks=title_masks()
+    tmap=[]
+    for i,chh in enumerate(TITLE_WORD):
+        tmap.append([add(t) for t in cell_tiles(title_cell(masks[chh], i*CW))])
     n=len(tiles)
     if n>1000: sys.exit('tiles demais: %d'%n)
     rows=(n+15)//16
@@ -224,15 +311,23 @@ def main():
     sel=[w555(c) for c in PAL]; sel[WH]=w555(SEL_WHITE)
     with open(os.path.join(ROOT,'src','cardgfx.h'),'w') as f:
         f.write('/* GERADO por tools/gen_gfx.py - nao edite */\n#ifndef CARDGFX_H\n#define CARDGFX_H\n#include <snes.h>\n\n'
-                '#define TILE_FONT %d   /* ASCII 32..95 -> TILE_FONT + (c-32) */\n#define TILE_TEX  1\n#define CARD_TW 4\n#define CARD_TH 5\n#define PAL_SELECTED 1\n\n'
+                '#define TILE_FONT %d   /* ASCII 32..95 -> TILE_FONT + (c-32) */\n#define TILE_TEX  1\n#define CARD_TW 4\n#define CARD_TH 5\n#define PAL_SELECTED 1\n#define TILE_MARK %d   /* 2 quadros da esfera */\n#define TITLE_N 9\n#define TITLE_TW 3\n#define TITLE_TH 4\n#define NUM_BACKS 6\n#define PAL_BACK0 2    /* verso k usa a paleta 2+k */\n\n'
                 '/* idx da carta = naipe*13 + (valor-1); naipe 0=paus 1=ouros 2=copas 3=espadas */\n'
-                'extern const u16 card_map[52][20];\nextern const u16 back_map[20];\nextern const u16 slot_map[20];\nextern const u16 pal_selected[16];\n\n#endif\n'%FONT)
+                'extern const u16 card_map[52][20];\nextern const u16 back_map[20];\nextern const u16 slot_map[20];\nextern const u16 pal_selected[16];\nextern const u16 pal_back[6][16];\nextern const u16 pal_title[16];\nextern const u16 title_map[9][12];\n\n#endif\n'%(FONT,MARK))
     def arr(a): return '{'+','.join(str(v) for v in a)+'}'
     with open(os.path.join(ROOT,'src','cardgfx.c'),'w') as f:
         f.write('/* GERADO por tools/gen_gfx.py - nao edite */\n#include "cardgfx.h"\n\nconst u16 card_map[52][20] = {\n')
         for i in range(52): f.write(arr(maps[i])+(',\n' if i<51 else '\n'))
         f.write('};\nconst u16 back_map[20] = '+arr(back)+';\nconst u16 slot_map[20] = '+arr(slot)+';\n')
         f.write('const u16 pal_selected[16] = '+arr(sel)+';\n')
+        f.write('const u16 pal_back[6][16] = {\n')
+        for k,(nm,c1,c2) in enumerate(BACKS):
+            pp=list(PAL); pp[BL]=c1; pp[LB]=c2
+            f.write(arr([w555(c) for c in pp])+(',\n' if k<5 else '\n'))
+        f.write('};\nconst u16 pal_title[16] = '+arr([w555(c) for c in TITLE_PAL])+';\n')
+        f.write('const u16 title_map[9][12] = {\n')
+        for i in range(9): f.write(arr(tmap[i])+(',\n' if i<8 else '\n'))
+        f.write('};\n')
     print('tiles unicos:',n,' fonte em',FONT,' bytes:',n*32)
     # preview
     return tiles,maps,back,slot,FONT
