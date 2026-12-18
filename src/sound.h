@@ -15,5 +15,7 @@ void soundPlay(u8 sfxId);
 void soundUpdate(void);
 void soundSetEnabled(u8 on);
 u8 soundGetEnabled(void);
+void soundMusicSet(u8 on);
+u8 soundMusicGet(void);
 
 #endif

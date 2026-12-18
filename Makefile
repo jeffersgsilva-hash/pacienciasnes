@@ -4,13 +4,20 @@ endif
 
 ROMNAME := paciencia-snes
 
+# Musica: modulo .it -> soundbank (smconv). Gere o .it com: python3 tools/gen_music.py
+AUDIOFILES := music/bar.it
+export SOUNDBANK := music/soundbank
+
 include ${PVSNESLIB_HOME}/devkitsnes/snes_rules
 
 SNESBRR := $(PVSNESLIB_HOME)/devkitsnes/tools/snesbrr
 
-.PHONY: bitmaps all
+.PHONY: bitmaps all musics
 
-all: bitmaps $(ROMNAME).sfc
+SMCONVFLAGS := -s -o $(SOUNDBANK) -V -b 5
+musics: $(SOUNDBANK).obj
+
+all: musics bitmaps $(ROMNAME).sfc
 
 $(ROMNAME).sfc: $(OFILES)
 
@@ -28,5 +35,5 @@ sfx/%.brr: sfx/%.wav
 	@echo convert sound ... $(notdir $@)
 	$(SNESBRR) -e $< $@
 
-clean: cleanBuildRes cleanRom cleanGfx
+clean: cleanBuildRes cleanRom cleanGfx cleanAudio
 	rm -f sfx/*.brr

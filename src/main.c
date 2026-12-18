@@ -142,10 +142,6 @@ static void renderBoard(void) {
     fillTable();
 
     // Barra superior (linha 0)
-    drawText(1, 0, "PTS:");
-    drawDec(5, 0, g_game.score > 999 ? 999 : g_game.score, 3);
-    drawText(9, 0, "MOV:");
-    drawDec(13, 0, g_game.moves > 999 ? 999 : g_game.moves, 3);
     drawText(17, 0, "MENU");
     drawText(22, 0, "NOVO");
     drawText(27, 0, (g_game.drawCount == MODE_DRAW_1) ? "M:1" : "M:3");
@@ -410,14 +406,16 @@ static void renderOptions(void) {
     drawTextCenter(3, "OPCOES");
     drawText(9,  OPT_ROW0,      "MOUSE");
     drawText(9,  OPT_ROW0 + 2,  "VERSO");
-    drawText(9,  OPT_ROW0 + 4,  "SOM");
-    drawText(9,  OPT_ROW0 + 6,  "VOLTAR");
+    drawText(9,  OPT_ROW0 + 4,  "EFEITOS");
+    drawText(9,  OPT_ROW0 + 6,  "MUSICA");
+    drawText(9,  OPT_ROW0 + 8,  "VOLTAR");
     drawOptValue(OPT_ROW0, opt_mouse == MOUSE_SLOW ? "LENTA" : (opt_mouse == MOUSE_MEDIUM ? "MEDIA" : "RAPIDA"));
     drawOptValue(OPT_ROW0 + 2, backName(back_color));
     drawOptValue(OPT_ROW0 + 4, soundGetEnabled() ? "LIGADO" : "DESLIGADO");
+    drawOptValue(OPT_ROW0 + 6, soundMusicGet() ? "LIGADA" : "DESLIGADA");
     setTile(7, (u8)(OPT_ROW0 + opt_sel * 2), (u16)(TILE_MARK + ((frame_counter >> 3) & 1)));
-    drawCardBack(11, 17);
-    drawCardFront(17, 17, k, 0);
+    drawCardBack(11, 19);
+    drawCardFront(17, 19, k, 0);
     drawTextCenter(24, g_mouse.connected ? "SETAS/CLIQUE: ESCOLHER E MUDAR" : "MOUSE NAO DETECTADO (USANDO P1)");
     drawTextCenter(26, "B OU BOTAO DIR: VOLTAR");
 }
@@ -567,17 +565,17 @@ static void uiUpdate(void) {
         }
     } else {   // UI_OPTIONS
         s8 dir = 0;
-        if (pad_dn & KEY_UP)   { opt_sel = opt_sel ? opt_sel - 1 : 3; soundPlay(SFX_CLICK); g_game.needsRedraw = 1; }
-        if (pad_dn & KEY_DOWN) { opt_sel = (opt_sel >= 3) ? 0 : opt_sel + 1; soundPlay(SFX_CLICK); g_game.needsRedraw = 1; }
+        if (pad_dn & KEY_UP)   { opt_sel = opt_sel ? opt_sel - 1 : 4; soundPlay(SFX_CLICK); g_game.needsRedraw = 1; }
+        if (pad_dn & KEY_DOWN) { opt_sel = (opt_sel >= 4) ? 0 : opt_sel + 1; soundPlay(SFX_CLICK); g_game.needsRedraw = 1; }
         if (moved) {
-            h = hitItem(OPT_ROW0, 4, g_mouse.x, g_mouse.y);
+            h = hitItem(OPT_ROW0, 5, g_mouse.x, g_mouse.y);
             if (h >= 0 && h != opt_sel) { opt_sel = h; g_game.needsRedraw = 1; }
         }
         if (pad_dn & KEY_LEFT)  dir = -1;
         if (pad_dn & KEY_RIGHT) dir = 1;
         if (pad_dn & (KEY_A | KEY_START)) dir = 1;
         if (g_mouse.left_pressed) {
-            h = hitItem(OPT_ROW0, 4, g_mouse.x, g_mouse.y);
+            h = hitItem(OPT_ROW0, 5, g_mouse.x, g_mouse.y);
             if (h >= 0) { opt_sel = h; dir = (g_mouse.x < 15 * 8 + 40) ? -1 : 1; }
         }
         if ((pad_dn & KEY_B) || g_mouse.right_pressed) { soundPlay(SFX_CLICK); uiEnterMain(); ui_sel = menu_cnt - 1; return; }
@@ -589,6 +587,8 @@ static void uiUpdate(void) {
                 back_color = (u8)((back_color + NUM_BACKS + dir) % NUM_BACKS);
             } else if (opt_sel == 2) {
                 soundSetEnabled(!soundGetEnabled());
+            } else if (opt_sel == 3) {
+                soundMusicSet(!soundMusicGet());
             } else {
                 soundPlay(SFX_CLICK); uiEnterMain(); ui_sel = menu_cnt - 1; return;
             }

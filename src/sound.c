@@ -1,4 +1,7 @@
 #include "sound.h"
+#include "../music/soundbank.h"
+
+extern char SOUNDBANK__;
 
 extern char sfx_click_brr, sfx_click_brr_end;
 extern char sfx_card_brr,  sfx_card_brr_end;
@@ -8,11 +11,14 @@ extern char sfx_win_brr,   sfx_win_brr_end;
 
 static brrsamples sfx_table[5];
 static u8 sound_enabled = 1;
+static u8 music_on = 0;
+#define MUSIC_VOLUME 110   // 0..255: baixo o bastante para os efeitos aparecerem
 
 void soundInit(void) {
     // Boot SPC700 sound driver and allocate ARAM sound table
     spcBoot();
-    spcAllocateSoundRegion(39);
+    spcSetBank(&SOUNDBANK__);
+    spcAllocateSoundRegion(39);   // (para o modulo de musica) -> chamar ANTES de spcLoad
 
     // Pitch da PVSnesLib: 1..6 (hz = pitch * 2000). Maximo 12 kHz.
     // Os WAVs devem ser 8 kHz (pitch 4) ou 12 kHz (pitch 6); 16 kHz toca grave/lento.
@@ -27,7 +33,20 @@ void soundInit(void) {
     spcSetSoundTableEntry(&sfx_table[0]);
 
     sound_enabled = 1;
+
+    // Musica de fundo (blues de bar), em loop
+    spcStop();
+    spcLoad(MOD_BAR);
+    spcSetModuleVolume(MUSIC_VOLUME);
+    spcPlay(0);
+    music_on = 1;
 }
+
+void soundMusicSet(u8 on) {
+    if (on && !music_on) { spcPlay(0); music_on = 1; }
+    else if (!on && music_on) { spcStop(); music_on = 0; }
+}
+u8 soundMusicGet(void) { return music_on; }
 
 void soundPlay(u8 sfxId) {
     if (!sound_enabled || sfxId >= 5) return;
