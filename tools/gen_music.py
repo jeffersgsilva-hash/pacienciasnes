@@ -13,7 +13,7 @@ OUT = os.path.join(ROOT, 'music')
 os.makedirs(OUT, exist_ok=True)
 
 N = 64                       # pontos do ciclo das formas de onda em loop
-SPEED, TEMPO = 6, 75         # 3 linhas por tempo (grade de tercinas = swing), ~100 BPM
+SPEED, TEMPO = 10, 125       # tempo 125 = padrao do IT (o SPC nao suporta tempo baixo); linha = 0,2 s (~100 BPM, 3 linhas por tempo = swing)
 ROWS = 48                    # 4 compassos por padrao (4*4*3)
 
 # ---------------------------------------------------------------- amostras

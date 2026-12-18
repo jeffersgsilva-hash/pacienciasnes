@@ -695,6 +695,7 @@ int main(void) {
         frame_counter++;
         pmUpdate();
         pad_dn = padsDown(0) | padsDown(1);
+        if ((frame_counter & 3) == 0) rngSeed((u16)(frame_counter * 31 + g_mouse.x * 257 + g_mouse.y * 7 + pad_dn));
 
         if (ui_mode != UI_NONE) {
             uiUpdate();

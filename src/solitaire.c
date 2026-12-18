@@ -3,18 +3,27 @@
 
 SolitaireGame g_game;
 
-// Hardware-assisted LFSR PRNG seeded by frame counter + mouse jitter
-static u16 rng_state = 0xACE1u;
+// PRNG xorshift32 (periodo 2^32-1). O LFSR de 16 bits antigo gerava valores consecutivos
+// correlacionados (cada saida e a anterior deslocada 1 bit), o que deixava o embaralhamento
+// com sequencias previsiveis. Aqui usamos so os 16 bits altos e reduzimos sem vies.
+static u32 rng_state = 0x2545F491UL;
 
 static u16 rngNext(void) {
-    u16 bit = ((rng_state >> 0) ^ (rng_state >> 2) ^ (rng_state >> 3) ^ (rng_state >> 5)) & 1u;
-    rng_state = (rng_state >> 1) | (bit << 15);
-    return rng_state;
+    u32 x = rng_state;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    rng_state = x;
+    return (u16)(x >> 16);
 }
 
+// Mistura entropia (tempo, posicao do mouse...). Pode ser chamada todo quadro.
 void rngSeed(u16 seed) {
-    if (seed != 0) rng_state ^= seed;
-    if (rng_state == 0) rng_state = 0xACE1u;
+    u8 i;
+    rng_state ^= ((u32)seed << 16) | (u32)(seed ^ 0x9E37u);
+    rng_state += 0x6D2B79F5UL;
+    if (rng_state == 0) rng_state = 0x2545F491UL;
+    for (i = 0; i < 8; i++) rngNext();      // descarta as primeiras saidas
 }
 
 static u8 isRedSuit(u8 suit) {
@@ -59,7 +68,7 @@ void gameInit(u8 drawCount) {
 
     // Fisher-Yates Shuffle (mirrors Solitaire.Shuffle)
     for (i = 51; i > 0; i--) {
-        u8 k = (u8)(rngNext() % (i + 1));
+        u8 k = (u8)(((u32)rngNext() * (u32)(i + 1)) >> 16);     // 0..i sem vies de modulo
         Card tmp = deck[k];
         deck[k] = deck[i];
         deck[i] = tmp;
