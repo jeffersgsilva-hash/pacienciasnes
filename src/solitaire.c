@@ -42,6 +42,7 @@ void gameClearSelection(void) {
 }
 
 void gameInit(u8 drawCount) {
+    soundMusicNewGame();      // no modo musica aleatoria, troca de faixa a cada partida
     Card deck[52];
     u8 i, j, idx = 0;
 

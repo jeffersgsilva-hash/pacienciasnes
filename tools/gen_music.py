@@ -135,7 +135,7 @@ def build():
     return pats
 
 # ---------------------------------------------------------------- escrita .it
-def pack_pattern(d, last):
+def pack_pattern(d, last, ROWS=ROWS):
     out = bytearray()
     for row in range(ROWS):
         for ch in range(6):
@@ -153,7 +153,7 @@ def pack_pattern(d, last):
         out.append(0)
     return bytes(out)
 
-def write_it(path, pats):
+def write_it(path, pats, ROWS=ROWS, SPEED=SPEED, TEMPO=TEMPO, SAMPLES=SAMPLES, ENV=ENV, INST_VOL=INST_VOL, title=b'Paciencia Bar'):
     nord, nins, nsmp, npat = len(pats), len(SAMPLES), len(SAMPLES), len(pats)
     hdr_size = 192
     off_tables = hdr_size + nord
@@ -164,12 +164,12 @@ def write_it(path, pats):
     for i in range(nsmp): smp_off.append(p); p += 80
     data_off = []
     for (_,dat,_,_) in SAMPLES: data_off.append(p); p += len(dat)*2
-    pat_blobs = [pack_pattern(d, i == npat-1) for i,d in enumerate(pats)]
+    pat_blobs = [pack_pattern(d, i == npat-1, ROWS) for i,d in enumerate(pats)]
     pat_off = []
     for b in pat_blobs: pat_off.append(p); p += 8 + len(b)
 
     f = bytearray()
-    f += b'IMPM' + b'Paciencia Bar'.ljust(26, b'\0') + b'\x04\x10'
+    f += b'IMPM' + title.ljust(26, b'\0') + b'\x04\x10'
     f += struct.pack('<HHHH', nord, nins, nsmp, npat)
     f += struct.pack('<HHHH', 0x0214, 0x0214, 0x000D, 0)      # estereo + instrumentos + slides lineares
     f += bytes([128, 90, SPEED, TEMPO, 128, 0]) + struct.pack('<HI', 0, 0) + b'\0\0\0\0'
@@ -212,7 +212,7 @@ def write_it(path, pats):
     return len(f)
 
 # ---------------------------------------------------------------- pre-escuta (aproximada)
-def preview(pats, path, sr=32000):
+def preview(pats, path, sr=32000, ROWS=ROWS, SPEED=SPEED, TEMPO=TEMPO, SAMPLES=SAMPLES, ENV=ENV, INST_VOL=INST_VOL):
     rowdur = SPEED*2.5/TEMPO
     total = len(pats)*ROWS*rowdur + 2
     mix = np.zeros(int(total*sr)); 

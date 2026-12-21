@@ -5,7 +5,7 @@ endif
 ROMNAME := paciencia-snes
 
 # Musica: modulo .it -> soundbank (smconv). Gere o .it com: python3 tools/gen_music.py
-AUDIOFILES := music/bar.it
+AUDIOFILES := music/bar.it music/bossa.it music/balada.it music/swing.it music/valsa.it
 export SOUNDBANK := music/soundbank
 
 include ${PVSNESLIB_HOME}/devkitsnes/snes_rules

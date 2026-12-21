@@ -11,7 +11,10 @@ extern char sfx_win_brr,   sfx_win_brr_end;
 
 static brrsamples sfx_table[5];
 static u8 sound_enabled = 1;
-static u8 music_on = 0;
+#define NUM_TRACKS 5
+static u8 music_mode = 0;
+static u8 cur_track = 0;
+static u16 music_rnd = 0x5A17;
 #define MUSIC_VOLUME 110   // 0..255: baixo o bastante para os efeitos aparecerem
 
 void soundInit(void) {
@@ -34,19 +37,45 @@ void soundInit(void) {
 
     sound_enabled = 1;
 
-    // Musica de fundo (blues de bar), em loop
-    spcStop();
-    spcLoad(MOD_BAR);
-    spcSetModuleVolume(MUSIC_VOLUME);
-    spcPlay(0);
-    music_on = 1;
+    // Musica de fundo, em loop (comeca na faixa 1)
+    music_mode = 0;
+    soundMusicSetMode(1);
 }
 
-void soundMusicSet(u8 on) {
-    if (on && !music_on) { spcPlay(0); music_on = 1; }
-    else if (!on && music_on) { spcStop(); music_on = 0; }
+static const u8 track_mod[NUM_TRACKS] = { MOD_BAR, MOD_BOSSA, MOD_BALADA, MOD_SWING, MOD_VALSA };
+
+static void loadTrack(u8 t) {
+    spcStop();
+    spcLoad(track_mod[t]);
+    spcSetModuleVolume(MUSIC_VOLUME);
+    spcPlay(0);
+    cur_track = t;
 }
-u8 soundMusicGet(void) { return music_on; }
+
+// 0 = desligada, 1..5 = faixa fixa, 6 = aleatoria (troca a cada partida nova)
+void soundMusicSetMode(u8 mode) {
+    if (mode == 0) {
+        if (music_mode != 0) spcStop();
+        music_mode = 0;
+    } else if (mode <= NUM_TRACKS) {
+        music_mode = mode;
+        loadTrack(mode - 1);
+    } else {
+        music_mode = 6;
+        soundMusicNewGame();
+    }
+}
+
+u8 soundMusicMode(void) { return music_mode; }
+
+void soundMusicNewGame(void) {
+    u8 t;
+    if (music_mode != 6) return;
+    music_rnd = (u16)(music_rnd * 25173u + 13849u);
+    t = (u8)((music_rnd >> 8) % NUM_TRACKS);
+    if (t == cur_track) t = (u8)((t + 1) % NUM_TRACKS);
+    loadTrack(t);
+}
 
 void soundPlay(u8 sfxId) {
     if (!sound_enabled || sfxId >= 5) return;

@@ -230,7 +230,8 @@ static void renderBoard(void) {
 #define IT_OPT  4
 
 #define MENU_ROW0 16      // primeira linha de itens do menu (passo 2)
-#define OPT_ROW0  8
+#define OPT_ROW0  6
+#define OPT_COUNT 6
 
 #define BG2_OFF   0
 #define BG2_TITLE 1
@@ -274,6 +275,52 @@ static const char *backName(u8 k) {
         case 4:  return "PRETO";
         default: return "LARANJA";
     }
+}
+
+
+// ---- temas da mesa: cor de fundo (CGRAM 0), textura (1) e contorno dos espacos (9) ----
+#define RGB555(r,g,b) ((u16)((((b) >> 3) << 10) | (((g) >> 3) << 5) | ((r) >> 3)))
+#define NUM_THEMES 5
+static const u16 theme_col[NUM_THEMES][3] = {
+    { RGB555(11,93,42),  RGB555(15,110,51),  RGB555(30,138,68)  },   // verde
+    { RGB555(12,52,102), RGB555(18,66,122),  RGB555(46,116,184) },   // azul
+    { RGB555(92,18,38),  RGB555(108,26,48),  RGB555(172,62,88)  },   // vinho
+    { RGB555(94,58,30),  RGB555(108,68,36),  RGB555(164,114,66) },   // madeira
+    { RGB555(28,30,38),  RGB555(38,40,50),   RGB555(84,88,108)  }    // grafite
+};
+static u8 theme = 0;
+static u8 theme_dirty = 0;
+static u16 theme_pal[10];
+
+static const char *themeName(u8 k) {
+    switch (k) {
+        case 0:  return "VERDE";
+        case 1:  return "AZUL";
+        case 2:  return "VINHO";
+        case 3:  return "MADEIRA";
+        default: return "GRAFITE";
+    }
+}
+
+static const char *musicName(u8 k) {
+    switch (k) {
+        case 0:  return "DESLIGADA";
+        case 1:  return "BLUES DE BAR";
+        case 2:  return "BOSSA DE BAR";
+        case 3:  return "BALADA SUAVE";
+        case 4:  return "SWING NOTURNO";
+        case 5:  return "VALSA DE SALAO";
+        default: return "ALEATORIA";
+    }
+}
+
+static void applyThemePalette(void) {   // chamar so no VBlank / tela apagada
+    u8 k;
+    for (k = 0; k < 10; k++) theme_pal[k] = pal_back[0][k];
+    theme_pal[0] = theme_col[theme][0];
+    theme_pal[1] = theme_col[theme][1];
+    theme_pal[9] = theme_col[theme][2];
+    loadPal(0, theme_pal, 10);
 }
 
 static const char *itemLabel(u8 id) {
@@ -406,13 +453,15 @@ static void renderOptions(void) {
     drawTextCenter(3, "OPCOES");
     drawText(9,  OPT_ROW0,      "MOUSE");
     drawText(9,  OPT_ROW0 + 2,  "VERSO");
-    drawText(9,  OPT_ROW0 + 4,  "EFEITOS");
-    drawText(9,  OPT_ROW0 + 6,  "MUSICA");
-    drawText(9,  OPT_ROW0 + 8,  "VOLTAR");
+    drawText(9,  OPT_ROW0 + 4,  "MESA");
+    drawText(9,  OPT_ROW0 + 6,  "EFEITOS");
+    drawText(9,  OPT_ROW0 + 8,  "MUSICA");
+    drawText(9,  OPT_ROW0 + 10, "VOLTAR");
     drawOptValue(OPT_ROW0, opt_mouse == MOUSE_SLOW ? "LENTA" : (opt_mouse == MOUSE_MEDIUM ? "MEDIA" : "RAPIDA"));
     drawOptValue(OPT_ROW0 + 2, backName(back_color));
-    drawOptValue(OPT_ROW0 + 4, soundGetEnabled() ? "LIGADO" : "DESLIGADO");
-    drawOptValue(OPT_ROW0 + 6, soundMusicGet() ? "LIGADA" : "DESLIGADA");
+    drawOptValue(OPT_ROW0 + 4, themeName(theme));
+    drawOptValue(OPT_ROW0 + 6, soundGetEnabled() ? "LIGADO" : "DESLIGADO");
+    drawOptValue(OPT_ROW0 + 8, musicName(soundMusicMode()));
     setTile(7, (u8)(OPT_ROW0 + opt_sel * 2), (u16)(TILE_MARK + ((frame_counter >> 3) & 1)));
     drawCardBack(11, 19);
     drawCardFront(17, 19, k, 0);
@@ -565,17 +614,17 @@ static void uiUpdate(void) {
         }
     } else {   // UI_OPTIONS
         s8 dir = 0;
-        if (pad_dn & KEY_UP)   { opt_sel = opt_sel ? opt_sel - 1 : 4; soundPlay(SFX_CLICK); g_game.needsRedraw = 1; }
-        if (pad_dn & KEY_DOWN) { opt_sel = (opt_sel >= 4) ? 0 : opt_sel + 1; soundPlay(SFX_CLICK); g_game.needsRedraw = 1; }
+        if (pad_dn & KEY_UP)   { opt_sel = opt_sel ? opt_sel - 1 : OPT_COUNT - 1; soundPlay(SFX_CLICK); g_game.needsRedraw = 1; }
+        if (pad_dn & KEY_DOWN) { opt_sel = (opt_sel >= OPT_COUNT - 1) ? 0 : opt_sel + 1; soundPlay(SFX_CLICK); g_game.needsRedraw = 1; }
         if (moved) {
-            h = hitItem(OPT_ROW0, 5, g_mouse.x, g_mouse.y);
+            h = hitItem(OPT_ROW0, OPT_COUNT, g_mouse.x, g_mouse.y);
             if (h >= 0 && h != opt_sel) { opt_sel = h; g_game.needsRedraw = 1; }
         }
         if (pad_dn & KEY_LEFT)  dir = -1;
         if (pad_dn & KEY_RIGHT) dir = 1;
         if (pad_dn & (KEY_A | KEY_START)) dir = 1;
         if (g_mouse.left_pressed) {
-            h = hitItem(OPT_ROW0, 5, g_mouse.x, g_mouse.y);
+            h = hitItem(OPT_ROW0, OPT_COUNT, g_mouse.x, g_mouse.y);
             if (h >= 0) { opt_sel = h; dir = (g_mouse.x < 15 * 8 + 40) ? -1 : 1; }
         }
         if ((pad_dn & KEY_B) || g_mouse.right_pressed) { soundPlay(SFX_CLICK); uiEnterMain(); ui_sel = menu_cnt - 1; return; }
@@ -586,9 +635,12 @@ static void uiUpdate(void) {
             } else if (opt_sel == 1) {
                 back_color = (u8)((back_color + NUM_BACKS + dir) % NUM_BACKS);
             } else if (opt_sel == 2) {
-                soundSetEnabled(!soundGetEnabled());
+                theme = (u8)((theme + NUM_THEMES + dir) % NUM_THEMES);
+                theme_dirty = 1;
             } else if (opt_sel == 3) {
-                soundMusicSet(!soundMusicGet());
+                soundSetEnabled(!soundGetEnabled());
+            } else if (opt_sel == 4) {
+                soundMusicSetMode((u8)((soundMusicMode() + 7 + dir) % 7));
             } else {
                 soundPlay(SFX_CLICK); uiEnterMain(); ui_sel = menu_cnt - 1; return;
             }
@@ -662,6 +714,7 @@ int main(void) {
 
     // Paleta 1 (CGRAM 16..31): logotipo (menu) ou cartas selecionadas (jogo)
     loadPal(16, pal_title, 16);
+    applyThemePalette();
     // Paletas 2..7: versos das cartas em 6 cores
     for (i = 0; i < NUM_BACKS; i++) {
         loadPal((u8)((PAL_BACK0 + i) * 16), pal_back[i], 16);
@@ -809,6 +862,7 @@ int main(void) {
         }
 
         // Paleta 1 (logotipo <-> cartas selecionadas) e brilho dourado do logotipo
+        if (theme_dirty) { applyThemePalette(); theme_dirty = 0; }
         if (pal_req) {
             const u16 *src = (pal_req == 1) ? pal_title : pal_selected;
             loadPal(16, src, 16);
