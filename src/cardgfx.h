@@ -8,7 +8,7 @@
 #define CARD_TW 4
 #define CARD_TH 5
 #define PAL_SELECTED 1
-#define TILE_MARK 272   /* 2 quadros da esfera */
+#define TILE_MARK 288   /* 2 quadros da esfera */
 #define TITLE_N 9
 #define TITLE_TW 3
 #define TITLE_TH 4

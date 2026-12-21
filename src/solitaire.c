@@ -3,26 +3,29 @@
 
 SolitaireGame g_game;
 
-// PRNG xorshift32 (periodo 2^32-1). O LFSR de 16 bits antigo gerava valores consecutivos
-// correlacionados (cada saida e a anterior deslocada 1 bit), o que deixava o embaralhamento
-// com sequencias previsiveis. Aqui usamos so os 16 bits altos e reduzimos sem vies.
-static u32 rng_state = 0x2545F491UL;
+// PRNG so com operacoes de 16 bits (as de 32 bits do compilador 816-tcc nao foram verificadas):
+// um xorshift16 (periodo 65535) combinado com um congruencial linear de 16 bits, trocando
+// as metades deste ultimo. Evita o defeito do LFSR antigo (cada saida era a anterior
+// deslocada 1 bit, entao os numeros seguidos do embaralhamento eram muito correlacionados).
+static u16 rng_a = 0xACE1u;
+static u16 rng_b = 0x1D2Bu;
 
 static u16 rngNext(void) {
-    u32 x = rng_state;
-    x ^= x << 13;
-    x ^= x >> 17;
-    x ^= x << 5;
-    rng_state = x;
-    return (u16)(x >> 16);
+    u16 x = rng_a;
+    x ^= (u16)(x << 7);
+    x ^= (u16)(x >> 9);
+    x ^= (u16)(x << 8);
+    rng_a = x;
+    rng_b = (u16)(rng_b * 25173u + 13849u);
+    return (u16)(x ^ (u16)((rng_b << 8) | (rng_b >> 8)));
 }
 
 // Mistura entropia (tempo, posicao do mouse...). Pode ser chamada todo quadro.
 void rngSeed(u16 seed) {
     u8 i;
-    rng_state ^= ((u32)seed << 16) | (u32)(seed ^ 0x9E37u);
-    rng_state += 0x6D2B79F5UL;
-    if (rng_state == 0) rng_state = 0x2545F491UL;
+    rng_a ^= seed;
+    rng_b += (u16)(seed * 3u + 0x6D2Bu);
+    if (rng_a == 0) rng_a = 0xACE1u;
     for (i = 0; i < 8; i++) rngNext();      // descarta as primeiras saidas
 }
 
@@ -68,7 +71,7 @@ void gameInit(u8 drawCount) {
 
     // Fisher-Yates Shuffle (mirrors Solitaire.Shuffle)
     for (i = 51; i > 0; i--) {
-        u8 k = (u8)(((u32)rngNext() * (u32)(i + 1)) >> 16);     // 0..i sem vies de modulo
+        u8 k = (u8)(rngNext() % (u16)(i + 1));
         Card tmp = deck[k];
         deck[k] = deck[i];
         deck[i] = tmp;

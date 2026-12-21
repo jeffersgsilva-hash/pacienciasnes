@@ -14,8 +14,8 @@ BASE = os.path.join(ROOT, 'tools', 'font_base.png')
 # ---- paleta (indices 0..9 iguais ao tileset original) ----------------------
 PAL = [(11,93,42),(15,110,51),(255,255,255),(190,190,190),(20,20,20),(216,30,30),
        (28,79,163),(74,134,232),(245,197,24),(30,138,68),(250,236,170),(150,110,0),
-       (0,0,0),(0,0,0),(0,0,0),(0,0,0)]
-G,TX,WH,LG,BK,RD,BL,LB,GD,SL,CR,DG = range(12)
+       (240,190,140),(112,62,30),(142,18,30),(18,46,112)]
+G,TX,WH,LG,BK,RD,BL,LB,GD,SL,CR,DG,SK,HR,DR,NV = range(16)
 SEL_WHITE = (255,232,120)          # branco das cartas selecionadas (paleta 1)
 
 W,H = 32,40                        # carta = 4x5 tiles; arte em x=1..31
@@ -148,6 +148,85 @@ def small_rank_bitmap(rank):
         return [a[j]+'.'+b[j] for j in range(7)]
     return GL[rank]
 
+
+# ---- figuras da corte (Valete, Dama, Rei): pixel art original 18x20 -------------------
+CW_, CH_ = 18, 20
+def _poly(g, pts, c):
+    from PIL import Image, ImageDraw
+    im = Image.new('L', (CW_, CH_), 255); d = ImageDraw.Draw(im)
+    d.polygon(pts, fill=c)
+    px = im.load()
+    for y in range(CH_):
+        for x in range(CW_):
+            if px[x,y] != 255: g[y][x] = px[x,y]
+def _ell(g, cx, cy, rx, ry, c):
+    for y in range(CH_):
+        for x in range(CW_):
+            if ((x-cx)/rx)**2 + ((y-cy)/ry)**2 <= 1.0: g[y][x] = c
+def _rect(g, x0, y0, x1, y1, c):
+    for y in range(y0, y1+1):
+        for x in range(x0, x1+1):
+            if 0 <= x < CW_ and 0 <= y < CH_: g[y][x] = c
+
+def court_art(rank, suit):
+    T = 255
+    g = [[T]*CW_ for _ in range(CH_)]
+    robe, shade = (DR if False else RD), DR
+    if not red(suit): robe, shade = BL, NV
+    if rank == 'Q':                                   # cabelo comprido atras
+        _poly(g, [(3,4),(5,1),(13,1),(15,4),(16,15),(13,17),(5,17),(2,15)], HR)
+    if rank == 'K':                                   # barba atras
+        _ell(g, 9, 11, 5.2, 5.2, HR)
+    # ombros / roupa
+    _poly(g, [(1,19),(2,14),(6,12),(12,12),(16,14),(17,19)], robe)
+    _poly(g, [(9,13),(14,13),(16,14),(17,19),(11,19)], shade)         # sombra do lado direito
+    # gola dourada em V
+    for i,(x,y) in enumerate([(6,13),(7,14),(8,15),(9,16),(10,15),(11,14),(12,13)]): g[y][x] = GD
+    _rect(g, 2, 18, 15, 19, GD)                                       # barra dourada embaixo
+    g[16][4] = GD; g[16][14] = GD
+    # pescoco e rosto
+    _rect(g, 8, 11, 10, 13, SK)
+    _ell(g, 9, 8, 4.2, 4.8, SK)
+    if rank == 'K':
+        _rect(g, 6, 10, 12, 10, HR)                                   # bigode
+        _ell(g, 9, 13, 3.2, 2.6, HR); g[12][8] = SK; g[12][9] = SK; g[12][10] = SK
+    if rank == 'J':
+        _rect(g, 4, 5, 5, 10, HR); _rect(g, 13, 5, 14, 10, HR)       # cabelo curto
+    if rank == 'Q':
+        _rect(g, 4, 5, 5, 12, HR); _rect(g, 13, 5, 14, 12, HR)
+    # olhos e boca
+    g[7][7] = BK; g[7][11] = BK
+    if rank == 'K': pass
+    else: _rect(g, 8, 10, 10, 10, DR)
+    # coroa / chapeu
+    if rank == 'K':
+        _poly(g, [(4,5),(4,0),(6,3),(9,0),(12,3),(14,0),(14,5)], GD)
+        _rect(g, 4, 5, 14, 5, DG); g[3][9] = RD; g[2][6] = WH; g[2][12] = WH
+    elif rank == 'Q':
+        _poly(g, [(5,4),(5,1),(7,3),(9,0),(11,3),(13,1),(13,4)], GD)
+        _rect(g, 5, 4, 13, 4, DG); g[2][9] = RD
+    else:                                                             # Valete: boina + pena
+        _ell(g, 8, 3, 6.0, 2.6, robe); _rect(g, 4, 4, 13, 5, shade)
+        _poly(g, [(12,3),(15,0),(17,0),(16,3),(14,5)], WH)
+    # contorno preto
+    out = [row[:] for row in g]
+    for y in range(CH_):
+        for x in range(CW_):
+            if g[y][x] == T:
+                for dx,dy in ((1,0),(-1,0),(0,1),(0,-1)):
+                    nx,ny = x+dx,y+dy
+                    if 0 <= nx < CW_ and 0 <= ny < CH_ and g[ny][nx] != T:
+                        out[y][x] = BK; break
+    return out
+
+def draw_court(cv, rank, suit):
+    cv.rect(6, 10, 25, 31, GD, CR)
+    art = court_art(rank, suit)
+    for y in range(CH_):
+        for x in range(CW_):
+            if art[y][x] != 255: cv.put(7+x, 11+y, art[y][x])
+    cv.mask(13, 32, suit_mask(suit,7), RD if red(suit) else BK)
+
 def face_card(rank,suit):
     """Carta no estilo minimalista: indice pequeno (rank+naipe) na faixa de cima,
     rank grande serifado e naipe grande no centro (como a imagem de referencia)."""
@@ -158,6 +237,9 @@ def face_card(rank,suit):
     x0=16-total//2
     cv.mask(x0,1,sr,col)
     cv.mask(x0+sw+2,1,suit_mask(suit,7),col)
+    if rank in ('J','Q','K'):
+        draw_court(cv, rank, suit)
+        return cv
     # corpo: rank grande e naipe grande
     br=big_rank_bitmap(rank); bw=len(br[0])
     cv.mask(16-bw//2,10,br,col)
@@ -171,6 +253,19 @@ def back_card():
         for x in range(4,29):
             if (x+y)%6==0 or (x-y)%6==0: cv.put(x,y,LB)
     cv.rect(3,2,29,37,WH,None)
+    cv.rect(5,4,27,35,LB,None)                       # moldura interna
+    # medalhao central em losango
+    cx,cy=16,19
+    for y in range(40):
+        for x in range(32):
+            d=abs(x-cx)+abs(y-cy)*0.8
+            if d<=9.5: cv.put(x,y,BL)
+    for y in range(40):
+        for x in range(32):
+            d=abs(x-cx)+abs(y-cy)*0.8
+            if 8.3<d<=9.5: cv.put(x,y,WH)
+            elif 5.2<d<=6.4: cv.put(x,y,LB)
+            elif d<=2.0: cv.put(x,y,WH)
     return cv
 
 def slot_card():
